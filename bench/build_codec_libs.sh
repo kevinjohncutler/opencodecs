@@ -43,12 +43,13 @@ set -euo pipefail
 
 VERSIONS=(
     # Compression / archival (small, fast to build)
-    "zlib            1.3.1"
-    "zstd            1.5.7"
-    "lz4             1.10.0"
-    "brotli          1.1.0"
-    "giflib          5.2.2"
-    "libdeflate      1.23"
+    "zlib            1.4"
+    "zstd            1.6.0"
+    "lz4             1.11.1"
+    "snappy          1.3.1"
+    "brotli          1.2.1"
+    "giflib          6.1.3"
+    "libdeflate      1.27"
     # ISA-L: Intel's igzip, the fastest DEFLATE implementation on
     # both x86_64 and aarch64. Despite the name it is not x86-only:
     # upstream ships 20 hand-written AArch64 assembly files and
@@ -56,25 +57,25 @@ VERSIONS=(
     "isal            2.32.1"
 
     # Image (small to medium)
-    "libpng          1.6.50"
-    "libjpeg-turbo   3.1.2"
+    "libpng          1.6.59"
+    "libjpeg-turbo   3.2.1"
     "libwebp         1.6.0"
     "openjpeg        2.5.4"
-    "openjph         0.31.0"
+    "openjph         0.33.0"
     "mozjpeg         4.1.5"
 
     # Container / multi-codec (medium)
-    # c-blosc2 pinned at 2.x because 3.x changed the default filter chain
-    # — same data round-trips but the 3.x defaults are tuned for size at
-    # the cost of CPU (2x slower encode at zstd-level-1, ~9% smaller
-    # output). imagecodecs bundles 2.23.0 and beats us by 2x with the
-    # 3.x brew bottle. Pinning the cache build to the latest 2.x branch
-    # matches their wire format and closes the perf gap.
-    "c-blosc2        2.23.0"
+    # c-blosc2 3.x changed the library's default parameters, which is why
+    # this was once held at 2.23. Our wrapper sets every compression
+    # parameter explicitly (codec, level, typesize, threads, block size,
+    # split mode, filters), so the defaults no longer reach the stream,
+    # and imagecodecs itself now builds 3.x. Homebrew and conda-forge,
+    # which the macOS and Windows wheels use, ship 3.9.2 as well.
+    "c-blosc2        3.9.2"
 
     # AV1 / HEVC (largest builds)
-    "libaom          3.13.0"
-    "dav1d           1.5.1"
+    "libaom          3.15.3"
+    "dav1d           1.5.5"
     # SVT-AV1: Intel/Netflix AV1 encoder, wired into libavif via
     # AVIF_CODEC_SVT=SYSTEM. Selected per-encode at runtime with the
     # codec= kwarg in _avif.encode; both backends ship in every wheel
@@ -87,34 +88,34 @@ VERSIONS=(
     # consider setting avif=1") rather than single-image mode, which is
     # the likely cause. Keep libaom as the default until that is fixed
     # upstream or we set the SVT single-image flag ourselves.
-    "svtav1          3.1.2"
-    "libavif         1.3.0"
-    "libde265        1.0.16"
-    "x265            4.1"
-    "libheif         1.21.0"
-    "libultrahdr     1.4.0"
+    "svtav1          4.3.0"
+    "libavif         1.4.2"
+    "libde265        1.1.3"
+    "x265            4.2"
+    "libheif         1.23.7"
+    "libultrahdr     2.0.2"
 
     # Tier 1 scientific compressors (small / medium)
-    "libaec          1.1.6"
-    "lerc            4.1.0"
+    "libaec          1.1.8"
+    "lerc            4.3.1"
     "zfp             1.0.1"
-    "SZ3             3.3.2"
+    "SZ3             3.4.0"
     "SPERR           0.8.5"
-    "pcodec          1.0.2"
+    "pcodec          1.1.0"
     "brunsli         master"
 
     # JPEG-LS (CharLS): system package builds are typically -O2 with no
     # vector tuning; imagecodecs bundles a custom build that runs ~2x
     # faster. Same pattern as zfp — source build with -O3 -march=native
     # closes the gap.
-    "CharLS          2.4.3"
+    "CharLS          2.4.5"
 
     "jxrlib          libczi-75f94a1"
 
     # Marquee codec — delegated to the dedicated script for parity with
     # the per-developer flow (some users only want to source-build libjxl
     # and rely on system libs for the rest).
-    "libjxl          v0.11.2"
+    "libjxl          v0.13.0"
 )
 
 # ----------------------------------------------------------------------
@@ -450,13 +451,29 @@ build_lz4() {
     mark_built lz4 "$v"
 }
 
+# ---- snappy -------------------------------------------------------------
+# Built here rather than taken from the distribution: AlmaLinux 8 (the
+# manylinux_2_28 base) ships snappy 1.1.8, which predates the compression
+# levels snappy 1.2 added, so level= could not work in the Linux wheels.
+build_snappy() {
+    local v="$(get_version snappy)"
+    is_built snappy "$v" && { echo "  snappy $v already built"; return; }
+    echo "==> snappy $v"
+    local src
+    src=$(fetch_tar snappy "$v" "https://github.com/google/snappy/archive/refs/tags/$v.tar.gz")
+    cmake_build "$src" -DBUILD_SHARED_LIBS=ON -DSNAPPY_BUILD_TESTS=OFF \
+        -DSNAPPY_BUILD_BENCHMARKS=OFF -DSNAPPY_INSTALL=ON
+    mark_built snappy "$v"
+}
+
 # ---- brotli -------------------------------------------------------------
-# Same pattern as zstd above — per-lib cache prefix + -O3 + LTO. Pinned
-# at brotli 1.1.0 (current upstream stable) for ABI consistency with
-# imagecodecs.
+# Same pattern as zstd above: per-lib cache prefix, -O3, and LTO. 1.2.1 is
+# the first release with the fix for CVE-2026-111497 (an out-of-bounds
+# write in the decoder); 1.1.1 and 1.0.10 carry the same fix.
 build_giflib() {
-    # giflib 5.2.2 (matches what imagecodecs vendors). The 6.x branch on
-    # Homebrew is API-compatible but Homebrew builds with -O2 portable
+    # giflib 6.x (imagecodecs builds 6.1.3). 6.x changed only EGifSpew and
+    # the E_GIF_ERR values, neither of which we call, and 6.1.3 fixes a
+    # double free on malicious input. Homebrew builds with -O2 portable
     # flags; we want -O3 + LTO on the same source to close the encode
     # gap vs imagecodecs. OFLAGS goes on the make command line: the
     # Makefile assigns its own, which overrides one from the environment.
@@ -721,7 +738,12 @@ build_svtav1() {
 
 build_libavif() {
     local v="$(get_version libavif)"
-    is_built libavif "$v" && { echo "  libavif $v already built"; return; }
+    # The marker records the encoder too: a libavif built without libaom
+    # must not count as built once ENABLE_AOM turns on, or it keeps
+    # answering "No codec available" to every encode.
+    local tag="$v"
+    [ "$ENABLE_AOM" = "1" ] && tag="$v+aom"
+    is_built libavif "$tag" && { echo "  libavif $tag already built"; return; }
     echo "==> libavif $v"
     local src
     src=$(fetch_tar libavif "$v" "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v$v.tar.gz")
@@ -738,7 +760,7 @@ build_libavif() {
         args+=(-DAVIF_CODEC_SVT=SYSTEM)
     fi
     cmake_build "$src" "${args[@]}"
-    mark_built libavif "$v"
+    mark_built libavif "$tag"
 }
 
 # ---- libde265 (HEVC decoder for libheif) -------------------------------
@@ -771,27 +793,11 @@ build_libultrahdr() {
     echo "==> libultrahdr $v"
     local src
     src=$(fetch_tar libultrahdr "$v" "https://github.com/google/libultrahdr/archive/refs/tags/v$v.tar.gz")
-    # Apply opencodecs-vendored patches. Anything under
-    # patches/libultrahdr/*.patch is applied in lexicographic order
-    # (00- prefix conventions): correctness/security cherry-picks from
-    # post-v1.4.0 upstream + our own additions (e.g. the streaming-
-    # write callback API). Patches use ``git format-patch`` output, so
-    # ``patch -p1`` is the right strip level. ``.fetched`` sentinel
-    # means we only apply patches once per fetch_tar cache; rerunning
-    # the recipe with patches already applied is a no-op.
-    local patch_dir="$REPO/patches/libultrahdr"
-    if [ -d "$patch_dir" ] && [ ! -f "$src/.patched" ]; then
-        local p
-        for p in "$patch_dir"/*.patch; do
-            [ -f "$p" ] || continue
-            echo "    apply  $(basename "$p")"
-            ( cd "$src" && patch -p1 --quiet < "$p" ) || {
-                echo "fetch_tar: failed to apply $(basename "$p")" >&2
-                return 1
-            }
-        done
-        touch "$src/.patched"
-    fi
+    # Through 1.4.0 this applied five upstream fixes we carried as patches
+    # (GCC 15 cstdint, applyGainMap's CLIP3 argument order, ICC headers on
+    # big-endian hosts, ...). 2.0.2 contains all five, so there is
+    # nothing left to patch. HEIF/AVIF output, new in 2.0, is off: we use
+    # the JPEG path only, and on it would make libuhdr depend on libheif.
     case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*)
             # libultrahdr's CMakeLists.txt gates the install() rules on
@@ -809,6 +815,7 @@ build_libultrahdr() {
                 -DUHDR_BUILD_TESTS=OFF \
                 -DUHDR_BUILD_FUZZERS=OFF \
                 -DUHDR_BUILD_BENCHMARK=OFF \
+                -DUHDR_ENABLE_HEIF=OFF \
                 "$src" \
               && "${BUILD_TOOL[@]}" )
             # MSVC ninja drops uhdr.dll + uhdr.lib alongside the build
@@ -830,7 +837,8 @@ build_libultrahdr() {
                 -DUHDR_BUILD_EXAMPLES=OFF \
                 -DUHDR_BUILD_TESTS=OFF \
                 -DUHDR_BUILD_FUZZERS=OFF \
-                -DUHDR_BUILD_BENCHMARK=OFF
+                -DUHDR_BUILD_BENCHMARK=OFF \
+                -DUHDR_ENABLE_HEIF=OFF
             ;;
     esac
     mark_built libultrahdr "$v"
@@ -992,14 +1000,17 @@ build_lerc() {
     local src
     src=$(fetch_tar lerc "$v" "https://github.com/Esri/lerc/archive/refs/tags/v$v.tar.gz")
     # Build with -O3 + LTO into a per-lib cache subdir the setup.py
-    # probe (`_OC_USER_CACHE/lerc`) will pick up. Homebrew's libLerc
-    # is built -O2 portable and benches 15% slower on decode.
+    # probe (`_OC_USER_CACHE/lerc`) will pick up, or into
+    # OPENCODECS_LIBS_PREFIX when that names an install root, like the
+    # other own_prefix libraries (it used to go to the cache regardless).
+    # Homebrew's libLerc is built -O2 portable and benches 15% slower on
+    # decode.
     # ``set -u`` is on at script scope, so source defaults for any
     # var we may not have set yet.
     local prev_prefix="${CMAKE_INSTALL_PREFIX:-}"
     local prev_cflags="${CMAKE_C_FLAGS_RELEASE_OVERRIDE:-}"
     local lerc_prefix
-    lerc_prefix="$(oc_cache_dir)/lerc"
+    lerc_prefix="$(own_prefix lerc)"
     local build="$src/_build"
     rm -rf "$build"
     mkdir -p "$build"
@@ -1314,6 +1325,7 @@ ORDERED=(
     zlib
     zstd
     lz4
+    snappy
     brotli
     libdeflate
     isal
@@ -1351,6 +1363,7 @@ for name in "${ORDERED[@]}"; do
             zlib)            build_zlib ;;
             zstd)            build_zstd ;;
             lz4)             build_lz4 ;;
+            snappy)          build_snappy ;;
             brotli)          build_brotli ;;
             libdeflate)      build_libdeflate ;;
             isal)            build_isal ;;

@@ -707,6 +707,10 @@ def _maybe_build_uhdr_ext() -> list[Extension]:
         candidates.append(Path(_libs_prefix_env))
         # Conda's Windows layout puts headers under <prefix>/Library/.
         candidates.append(Path(_libs_prefix_env) / "Library")
+    # 1b. The active conda env (conda-forge's libultrahdr; Windows keeps
+    #     it under Library/, which the loop below handles).
+    if os.environ.get("CONDA_PREFIX"):
+        candidates.append(Path(os.environ["CONDA_PREFIX"]))
     # 2. Standalone CMake-built libuhdr from build_codec_libs.sh on a
     #    dev machine (installs into the per-user `libs` cache root).
     candidates.append(_OC_USER_CACHE / "libs")
@@ -851,12 +855,11 @@ def _maybe_build_openjph_ext() -> list[Extension]:
     its C++ ``ojph::codestream`` API through a small shim in
     ``src/opencodecs/codecs/openjph_shim.cpp``.
     """
-    # _PROBE_PREFIXES first: that is where bench/build_codec_libs.sh
-    # installs the version we build ourselves, and it must win over a
-    # system copy so wheels ship a known OpenJPH rather than whatever
-    # the build box happened to have. Before this, htj2k silently did
-    # not ship at all, because only the system paths below were checked
-    # and CI has no libopenjph installed.
+    # _PROBE_PREFIXES first: the conda env and OPENCODECS_CODEC_LIBS_PREFIX
+    # (conda-forge's OpenJPH on Windows), and the cibuildwheel prefix that
+    # bench/build_codec_libs.sh builds OpenJPH into on Linux. They win over
+    # a system copy. macOS wheels take Homebrew's keg, listed next. Before
+    # these paths were probed, htj2k silently did not ship at all.
     candidates = list(_PROBE_PREFIXES) + [
         Path("/opt/homebrew/opt/openjph"),
         Path("/usr/local/opt/openjph"),
@@ -1409,9 +1412,12 @@ extensions = [
         # target and lists it in INSTALLED_LIBRARIES unconditionally,
         # so the -DWEBP_BUILD_WEBPMUX=OFF that bench/build_codec_libs.sh
         # passes does not affect it (that flag gates the webpmux tool
-        # and libwebpmux, which we do not link).
+        # and not the libwebpmux library, which carries WebPAnimEncoder
+        # for animated encode: CMake builds and installs it whatever that
+        # flag says, and Homebrew's webp and conda-forge's libwebp ship it).
         libraries=[_lib_name("webp", "libwebp"),
-                   _lib_name("webpdemux", "libwebpdemux")],
+                   _lib_name("webpdemux", "libwebpdemux"),
+                   _lib_name("webpmux", "libwebpmux")],
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
         language="c",
     ),

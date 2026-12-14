@@ -13,7 +13,7 @@
 # or make. On Ubuntu: `sudo apt install -y cmake ninja-build g++ git`.
 #
 # Tunables:
-#   LIBJXL_VERSION   tag to check out (default v0.11.2 — matches imagecodecs)
+#   LIBJXL_VERSION   tag to check out (default v0.13.0)
 #   JOBS             parallel jobs (default $(nproc))
 #   USE_LTO          1 to enable link-time optimization (default 1)
 #   MARCH            target arch flag (default '' — empty for portable; pass
@@ -92,7 +92,7 @@ fi
 SRC="$WORKDIR/libjxl-src"
 BUILD="$WORKDIR/libjxl-build"
 
-LIBJXL_VERSION="${LIBJXL_VERSION:-v0.11.2}"
+LIBJXL_VERSION="${LIBJXL_VERSION:-v0.13.0}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 USE_LTO="${USE_LTO:-1}"
 MARCH="${MARCH:-}"

@@ -76,7 +76,7 @@ from the 22.04+ repo, or upgrade to 24.04.
 JPEG-XL needs libjxl ≥ 0.10. Distro / Homebrew builds are typically a
 generic build; the libjxl shipped inside the imagecodecs wheel is
 `-O3` with LTO enabled and ~30% faster. We ship `bench/build_libjxl.sh` which clones
-libjxl 0.11.2, builds it `-O3 -DNDEBUG` + LTO, and installs it into a
+libjxl 0.13.0, builds it `-O3 -DNDEBUG` + LTO, and installs it into a
 per-user cache:
 
 | OS | Default install location |
@@ -105,7 +105,7 @@ Homebrew libjxl at runtime.
 Tunables on the build script:
 
 ```sh
-LIBJXL_VERSION=v0.11.2  \
+LIBJXL_VERSION=v0.13.0  \
 JOBS=16                 \
 USE_LTO=1               \
 MARCH=native            \

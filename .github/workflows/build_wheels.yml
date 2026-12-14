@@ -25,7 +25,7 @@ concurrency:
 # before invoking cibuildwheel. ``auditwheel`` (Linux) and ``delocate``
 # (macOS) bundle each linked .so/.dylib into the resulting wheel.
 env:
-  LIBJXL_VERSION: v0.11.2
+  LIBJXL_VERSION: v0.13.0
   CACHE_VERSION: 2
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
       # populating refs/heads/main). Wall-clock drops Linux 32m → ~10m,
       # Windows 18m → ~9m, macOS 11m → ~5m.
       matrix:
-        python: ["cp310", "cp311", "cp312", "cp313"]
+        python: ["cp310", "cp311", "cp312", "cp313", "cp314", "cp315"]
         cell:
           - {os: ubuntu-latest, archs_linux: "x86_64"}
           - {os: ubuntu-24.04-arm, archs_linux: "aarch64"}
@@ -129,16 +129,18 @@ jobs:
           brew install --quiet \
             jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg \
             zstd brotli c-blosc2 lz4 libdeflate \
-            libaec liblerc zfp \
+            libaec liblerc zfp libultrahdr openjph \
             rust cmake ninja
-          # SZ3 + pcodec + SPERR + brunsli aren't packaged by brew;
-          # source-build into the per-user opencodecs cache. setup.py
+          # libultrahdr and OpenJPH come from brew: libultrahdr 2.0.2
+          # carries every fix we used to patch in, so nothing of ours is
+          # left to build. SZ3 + pcodec + SPERR + brunsli aren't packaged
+          # by brew; source-build into the per-user opencodecs cache. setup.py
           # probes that prefix and delocate bundles the resulting dylibs
           # into the wheel. brunsli vendors brotli internally so no
           # brew-brotli link dependency. jxrlib (JPEG XR, for CZI) builds
           # static and links into _jpegxr: brew only bottles it for the
           # newest macOS.
-          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph,jxrlib
+          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
 
       - name: Miniconda + codec libs (Windows)
         if: runner.os == 'Windows'
@@ -177,8 +179,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash -el {0}
         run: |
-          # None of these codecs are on conda-forge (or brunsli is
-          # explicitly unstable there). SZ3 + SPERR + brunsli are
+          # libultrahdr and OpenJPH come from conda-forge (in
+          # ci/environment.yml). The libraries below are not there as C
+          # libraries: conda-forge's pcodec is the Python binding, and
+          # brunsli has no win-64 build. SZ3 + SPERR + brunsli are
           # C++/CMake; pcodec is a Rust cdylib. brunsli vendors its
           # own brotli submodule. Everything installs into the per-user
           # opencodecs cache, and delvewheel picks up the DLLs from
@@ -216,11 +220,11 @@ jobs:
           export OPENCODECS_LIBS_PREFIX="${CONDA_PREFIX}/Library"
           echo "=== cmake in PATH ==="; which cmake; cmake --version | head -1
           echo "=== relevant env ==="; env | grep -iE 'LDFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|CMAKE_ARGS|CONDA_TOOLCHAIN|CONDA_BACKUP' || true
-          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph
+          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg
 
       # ---------- cibuildwheel ----------
       - name: Build wheels
-        uses: pypa/cibuildwheel@v3.3.1
+        uses: pypa/cibuildwheel@v4.4.0
         with:
           output-dir: ./wheelhouse
         env:
@@ -249,10 +253,11 @@ jobs:
           # (JXL_PREFIX). Caching covers the whole tree — first run
           # builds libjxl + libjpeg-turbo + c-blosc2 (~7 min); warm
           # restores skip to ~30 s.
-          # ENABLE_AOM=0 / ENABLE_X265=0 keep CI fast + side-step GPL
-          # x265. Wheel ships decode-only AVIF (via dav1d) + decode-only
-          # HEIF (via libde265). HEIF/AVIF encode-side tests skip
-          # cleanly via the existing exception filter.
+          # ENABLE_AOM=1 gives the Linux wheels AVIF encode (libaom; dav1d
+          # decodes), as imagecodecs' Linux wheels have; it was 0 to save
+          # about 3 minutes, which the codec-libs cache pays only when
+          # the build scripts change. ENABLE_X265=0 side-steps GPL x265,
+          # so HEIF stays decode-only (libde265) on Linux.
           #
           # LD_LIBRARY_PATH is critical for auditwheel — it's how
           # auditwheel resolves linked .so deps from the wheel's .pyd
@@ -264,7 +269,7 @@ jobs:
             OPENCODECS_LIBS_PREFIX=/cibw-jxl-prefix
             OPENCODECS_JXL_PREFIX=/cibw-jxl-prefix
             OPENCODECS_CODEC_LIBS_PREFIX=/cibw-jxl-prefix
-            ENABLE_AOM=0
+            ENABLE_AOM=1
             ENABLE_X265=0
             LD_LIBRARY_PATH=/cibw-jxl-prefix/lib64:/cibw-jxl-prefix/lib:$LD_LIBRARY_PATH
           # PATH is set via $GITHUB_PATH in the prior step. Pipe both

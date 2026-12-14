@@ -81,7 +81,8 @@ MUST_SHIP_ALL_PLATFORMS = {
 # Codecs promised only on the platforms where the build was actually
 # validated on a matching host, rather than assumed from CI.
 #
-# _openjph is built from source by bench/build_codec_libs.sh. Every cell
+# _openjph links OpenJPH built from source by bench/build_codec_libs.sh on
+# Linux, and Homebrew's or conda-forge's on macOS and Windows. Every cell
 # below was validated on a matching host before being promised here: the
 # real build script, then setup.py producing an extension that imports
 # and round-trips. macOS arm64 and Linux x86_64 natively, Windows x64

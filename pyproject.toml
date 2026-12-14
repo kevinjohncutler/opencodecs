@@ -154,7 +154,7 @@ branch = false
 # Stable CPython versions only. Skip musllinux (no manylinux prebuilt
 # binaries for several of the codec libs there) and pp* (PyPy lacks the
 # C-extension compatibility we depend on).
-build = "cp310-* cp311-* cp312-* cp313-*"
+build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = ["*-musllinux*", "pp*"]
 build-frontend = "build"
 # zarr 3.x requires Python ≥ 3.11; let pip resolve to whatever fits the
@@ -191,8 +191,8 @@ before-all = [
     # `meson` is needed to build dav1d (libavif's AV1 decoder). Available
     # via pip on every Python the manylinux container ships.
     "pip install --quiet meson",
-    # Only zlib, libpng and snappy come from AlmaLinux 8 / EPEL. The
-    # codec libraries the wheel links (zstd, lz4, brotli, libdeflate,
+    # Only zlib and libpng come from AlmaLinux 8 / EPEL. The codec
+    # libraries the wheel links (zstd, lz4, snappy, brotli, libdeflate,
     # ISA-L, giflib, libwebp, openjpeg) are built from source below, as
     # the macOS and Windows wheels get current builds from Homebrew and
     # conda-forge: EPEL 8 ships zstd 1.4.4, lz4 1.8.3 and libwebp 1.0,
@@ -201,11 +201,6 @@ before-all = [
     # EPEL contents shift over time.
     "dnf install -y zlib-devel || true",
     "dnf install -y libpng-devel || true",
-    # snappy-devel is in PowerTools, which is not enabled by default.
-    # The repo is named `powertools` on AlmaLinux 8 and `crb` from 9 on;
-    # try both so this survives a base-image bump.
-    "dnf config-manager --set-enabled powertools || dnf config-manager --set-enabled crb || true",
-    "dnf install -y snappy-devel || true",
     # Rust toolchain for pcodec's cdylib (cargo). Use rustup so we get a
     # version newer than the AlmaLinux 8 repo's; pcodec needs edition 2021.
     "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable",
@@ -217,9 +212,9 @@ before-all = [
     # brunsli vendors its own brotli submodule, so no system brotli
     # dependency at link time. All built from source via
     # bench/build_codec_libs.sh into the cached /cibw-jxl-prefix mount.
-    # Skips encoders (aom, x265) — wheel ships decode-only AVIF/HEIF to
-    # keep build < 12 min cold + avoid GPL x265.
-    "bash -c 'PATH=$HOME/.cargo/bin:$PATH bash bench/build_codec_libs.sh --only=zstd,lz4,brotli,libdeflate,isal,giflib,libwebp,openjpeg,libjpeg-turbo,c-blosc2,libde265,dav1d,libavif,libheif,libaec,lerc,zfp,SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph,CharLS,jxrlib'",
+    # Builds libaom for AVIF encode; skips x265 (GPL), so HEIF is
+    # decode-only on Linux.
+    "bash -c 'PATH=$HOME/.cargo/bin:$PATH bash bench/build_codec_libs.sh --only=zstd,lz4,snappy,brotli,libdeflate,isal,giflib,libwebp,openjpeg,libjpeg-turbo,c-blosc2,libde265,libaom,dav1d,libavif,libheif,libaec,lerc,zfp,SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph,CharLS,jxrlib'",
     "bash bench/build_libjxl.sh",
 ]
 # Don't set OPENCODECS_*_PREFIX here — build_wheels.yml's
@@ -239,8 +234,8 @@ before-all = [
     # mozjpeg removed from this brew install — the formula ships libjpeg
     # only, not libturbojpeg, so the _mozjpeg probe couldn't find what it
     # needed. Source-build via build_codec_libs.sh produces both libs.
-    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg zstd brotli c-blosc2 lz4 libdeflate libaec liblerc zfp rust cmake ninja libultrahdr giflib snappy charls isa-l",
-    "bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,openjph,jxrlib",
+    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg zstd brotli c-blosc2 lz4 libdeflate libaec liblerc zfp rust cmake ninja libultrahdr openjph giflib snappy charls isa-l",
+    "bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib",
 ]
 # macos-latest is now macOS 15 (Sequoia) on arm64. Homebrew formulas are
 # compiled for 15.x, so any wheel target lower than 15 fails the delocate

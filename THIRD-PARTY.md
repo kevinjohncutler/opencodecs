@@ -144,42 +144,49 @@ each library.
 
 | Library | Version | License |
 |---|---|---|
-| zlib | 1.3.1 | zlib |
-| zstd | 1.5.7 | BSD-3-Clause or GPL-2.0, dual |
-| lz4 | 1.10.0 | BSD-2-Clause (library) |
-| brotli | 1.1.0 | MIT |
-| giflib | 5.2.2 | MIT |
-| libdeflate | 1.23 | MIT |
-| libpng | 1.6.50 | libpng-2.0 |
-| libjpeg-turbo | 3.1.2 | IJG, BSD-3-Clause and zlib |
+| zlib | 1.4 | zlib |
+| zstd | 1.6.0 | BSD-3-Clause or GPL-2.0, dual |
+| lz4 | 1.11.1 | BSD-2-Clause (library) |
+| snappy | 1.3.1 | BSD-3-Clause |
+| brotli | 1.2.1 | MIT |
+| giflib | 6.1.3 | MIT |
+| libdeflate | 1.27 | MIT |
+| ISA-L | 2.32.1 | BSD-3-Clause |
+| libpng | 1.6.59 | libpng-2.0 |
+| libjpeg-turbo | 3.2.1 | IJG, BSD-3-Clause and zlib |
 | libwebp | 1.6.0 | BSD-3-Clause |
-| openjpeg | 2.5.5 | BSD-2-Clause |
+| openjpeg | 2.5.4 | BSD-2-Clause |
+| OpenJPH | 0.33.0 | BSD-2-Clause |
 | mozjpeg | 4.1.5 | IJG and BSD-3-Clause |
-| c-blosc2 | 2.23.0 | BSD-3-Clause |
-| dav1d | 1.5.1 | BSD-2-Clause |
-| SVT-AV1 | 3.1.2 | BSD-3-Clause and AOM patent license |
-| libavif | 1.3.0 | BSD-2-Clause |
-| libde265 | 1.0.16 | LGPL-3.0-or-later |
-| libheif | 1.21.0 | LGPL-3.0-or-later |
-| libultrahdr | 1.4.0 | Apache-2.0 |
-| libaec | 1.1.6 | BSD-2-Clause |
-| lerc | 4.1.0 | Apache-2.0 |
+| c-blosc2 | 3.9.2 | BSD-3-Clause |
+| libaom | 3.15.3 | BSD-2-Clause and AOM patent license |
+| dav1d | 1.5.5 | BSD-2-Clause |
+| SVT-AV1 | 4.3.0 | BSD-3-Clause and AOM patent license |
+| libavif | 1.4.2 | BSD-2-Clause |
+| libde265 | 1.1.3 | LGPL-3.0-or-later |
+| libheif | 1.23.7 | LGPL-3.0-or-later |
+| libultrahdr | 2.0.2 | Apache-2.0 |
+| libaec | 1.1.8 | BSD-2-Clause |
+| lerc | 4.3.1 | Apache-2.0 |
 | zfp | 1.0.1 | BSD-3-Clause |
-| SZ3 | 3.3.2 | BSD-3-Clause |
+| SZ3 | 3.4.0 | BSD-3-Clause |
 | SPERR | 0.8.5 | Apache-2.0 |
-| pcodec | 1.0.2 | Apache-2.0 |
+| pcodec | 1.1.0 | Apache-2.0 |
 | brunsli | master | MIT |
-| CharLS | 2.4.3 | BSD-3-Clause |
-| libjxl | 0.11.2 | BSD-3-Clause |
+| CharLS | 2.4.5 | BSD-3-Clause |
+| libjxl | 0.13.0 | BSD-3-Clause |
 
 Two notes on this list:
 
-**libaom and x265 are not in the published wheels.** The build script
-enables both by default for local development, but the wheel workflow
-sets `ENABLE_AOM=0` and `ENABLE_X265=0`. x265 is GPL-2.0 and is
-deliberately excluded. Wheels therefore ship decode-only AVIF (via
-dav1d) and decode-only HEIF (via libde265). A wheel built locally with
-the defaults is **not** redistributable under BSD-3-Clause terms.
+**x265 is not in the published wheels; libaom is.** The build script
+enables both by default for local development. The wheel workflow sets
+`ENABLE_X265=0`: x265 is GPL-2.0 and is deliberately excluded, so the
+Linux wheels decode HEIF (via libde265) but do not encode it. libaom
+(BSD-2-Clause with the AOM patent license) is built in, so they encode
+AVIF as well as decode it (via dav1d); until 0.7.2 it was left out too
+and Linux wheels could not encode AVIF. A wheel built locally with the
+defaults contains x265 and is **not** redistributable under BSD-3-Clause
+terms.
 
 **libheif and libde265 are LGPL-3.0-or-later.** They are dynamically
 linked and bundled unmodified. Redistributing these wheels carries the

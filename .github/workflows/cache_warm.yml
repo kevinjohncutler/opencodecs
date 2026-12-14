@@ -34,7 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LIBJXL_VERSION: v0.11.2
+  LIBJXL_VERSION: v0.13.0
   CACHE_VERSION: 2
 
 jobs:
@@ -69,7 +69,7 @@ jobs:
       # avoids any pytest run on the one wheel we build (we throw it
       # away).
       - name: Build wheels (cache-warming, cp310 only)
-        uses: pypa/cibuildwheel@v3.3.1
+        uses: pypa/cibuildwheel@v4.4.0
         with:
           output-dir: ./wheelhouse
         env:
@@ -83,7 +83,7 @@ jobs:
             OPENCODECS_LIBS_PREFIX=/cibw-jxl-prefix
             OPENCODECS_JXL_PREFIX=/cibw-jxl-prefix
             OPENCODECS_CODEC_LIBS_PREFIX=/cibw-jxl-prefix
-            ENABLE_AOM=0
+            ENABLE_AOM=1
             ENABLE_X265=0
             LD_LIBRARY_PATH=/cibw-jxl-prefix/lib64:/cibw-jxl-prefix/lib:$LD_LIBRARY_PATH
 

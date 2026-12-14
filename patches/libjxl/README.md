@@ -6,7 +6,7 @@ are applied in lexical filename order; prefix with a number (`01-foo.diff`,
 `02-bar.diff`) if order matters.
 
 Each patch must apply cleanly with `git apply --directory=<libjxl-clone>`
-against the pinned `LIBJXL_VERSION` (currently v0.11.2). The build script
+against the pinned `LIBJXL_VERSION` (currently v0.13.0). The build script
 records a hash of all patches in the install sentinel so editing or adding
 a patch triggers a full libjxl rebuild on the next run.
 
@@ -37,7 +37,7 @@ for 2-4 years against pinned upstream versions, with near-zero maintenance.
 2. Verify it applies cleanly against the pinned `LIBJXL_VERSION`:
    ```sh
    cd /tmp/libjxl-test
-   git clone --branch v0.11.2 https://github.com/libjxl/libjxl.git
+   git clone --branch v0.13.0 https://github.com/libjxl/libjxl.git
    cd libjxl
    git apply <repo>/patches/libjxl/NN-name.diff
    ```
