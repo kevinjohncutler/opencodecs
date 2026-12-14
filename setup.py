@@ -1280,6 +1280,22 @@ extensions = [
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
         language="c",
     ),
+    # Lossless JPEG transcode / crop / mosaic and jpeg_merge, on the
+    # libjpeg coefficient API (libjpeg-turbo installs libjpeg next to
+    # libturbojpeg; conda-forge names it jpeg.lib on Windows).
+    Extension(
+        name="opencodecs.codecs._jpegtran",
+        sources=["src/opencodecs/codecs/_jpegtran.pyx",
+                 "src/opencodecs/codecs/oc_jpegtran.c",
+                 "src/opencodecs/codecs/oc_sync.c"],
+        include_dirs=[
+            str(PKG_CODECS),
+            *_resolve_include_dirs("turbojpeg.h"),
+        ],
+        library_dirs=_lib_dirs_for_probes(),
+        libraries=[_lib_name("jpeg", "libjpeg")],
+        language="c",
+    ),
     # MozJPEG (Mozilla's libjpeg-turbo fork — smaller files at the
     # same quality). Optional; built only when ``mozjpeg`` is found
     # on the system. Both Mac homebrew (keg-only) and Linux distros
@@ -1840,6 +1856,7 @@ _REQUIRED_HEADERS = {
     "opencodecs.codecs._snappy": ("snappy-c.h",),
     "opencodecs.codecs._pcodec": ("cpcodec.h",),
     "opencodecs.codecs._jpeg":   ("turbojpeg.h",),
+    "opencodecs.codecs._jpegtran": ("jpeglib.h",),
     "opencodecs.codecs._uhdr":   ("ultrahdr_api.h",),
     "opencodecs.codecs._isal":   ("isa-l/igzip_lib.h",),
     "opencodecs.codecs._webp":   ("webp/encode.h",),

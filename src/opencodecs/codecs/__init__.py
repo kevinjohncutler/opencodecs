@@ -93,6 +93,7 @@ _EXTENSIONS = (
     "_pcodec",
     "_deflate",
     "_jpeg",
+    "_jpegtran",
     "_webp",
     "_jpeg2k",
     "_avif",

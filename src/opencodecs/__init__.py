@@ -77,6 +77,7 @@ from ._tiff_http import HTTPDataSource, FileDataSource
 from .core.pyramid import PyramidReader, PyramidLevel
 from .core.parallel import parallel_call as _parallel_call
 from .core.batch import decode_batch
+from ._jpeg_transcode import jpeg_transcode, jpeg_merge
 
 
 def read(src: Any, *, format: str | None = None, **opts):
@@ -311,6 +312,8 @@ __all__ = [
     "read", "write", "open", "open_pyramid",
     # Many compressed chunks in one call
     "decode_batch",
+    # Lossless JPEG transcode / crop / mosaic, and joining JPEG pieces
+    "jpeg_transcode", "jpeg_merge",
     # N5 (Janelia chunked arrays)
     "N5Array", "N5Error",
     # Imaris (.ims)

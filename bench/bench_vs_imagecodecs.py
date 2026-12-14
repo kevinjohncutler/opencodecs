@@ -101,6 +101,9 @@ def _ic():
     return imagecodecs
 
 
+_JPEG_INPUTS: dict = {}     # JPEG streams built once per process, untimed
+
+
 def codec_pairs(lib: str) -> dict:
     """name -> (group, label, settings, data key, encode(x), decode(b, x))."""
     ic = _ic() if lib == "ic" else None
@@ -278,6 +281,50 @@ def codec_pairs(lib: str) -> dict:
         lambda x: _oc("rgbe").encode(x), lambda b, x: _oc("rgbe").decode(b),
         lambda x: ic.rgbe_encode(x), lambda b, x: ic.rgbe_decode(b))
 
+    # -- lossless JPEG transcode and joining (encode rows: input -> stream) --
+    def jpg(x, **kw):
+        key = (x.ctypes.data, tuple(sorted(kw.items())))
+        if key not in _JPEG_INPUTS:
+            # imagecodecs builds the inputs in both processes, so both
+            # libraries get the same bytes; it is not timed.
+            _JPEG_INPUTS[key] = bytes(_ic().jpeg_encode(x, level=90, subsampling="420", **kw))
+        return _JPEG_INPUTS[key]
+
+    def tiles(x):
+        key = ("tiles", x.ctypes.data)
+        if key not in _JPEG_INPUTS:
+            e = jpg(x)
+            _JPEG_INPUTS[key] = [bytes(_ic().jpeg_transcode(e, crop=(r, c, 256, 256)))
+                                 for r in range(0, x.shape[0], 256)
+                                 for c in range(0, x.shape[1], 256)]
+        return _JPEG_INPUTS[key]
+
+    def strips(x):
+        key = ("strips", x.ctypes.data)
+        if key not in _JPEG_INPUTS:
+            e = jpg(x)
+            _JPEG_INPUTS[key] = [bytes(_ic().jpeg_transcode(e, crop=(r, 0, 256, x.shape[1])))
+                                 for r in range(0, x.shape[0], 256)]
+        return _JPEG_INPUTS[key]
+
+    import opencodecs as _oc_pkg
+    grid = lambda x: (x.shape[0] // 256, x.shape[1] // 256)
+    add("jpegtran", "JPEG tools", "JPEG transcode", "2048 x 2048 RGB, sequential", "rgb8",
+        lambda x: _oc_pkg.jpeg_transcode(jpg(x)), None,
+        lambda x: ic.jpeg_transcode(jpg(x)), None)
+    add("jpegtran_prog", "JPEG tools", "JPEG transcode", "2048 x 2048 RGB, to progressive", "rgb8",
+        lambda x: _oc_pkg.jpeg_transcode(jpg(x), progressive=True), None,
+        lambda x: ic.jpeg_transcode(jpg(x), progressive=True), None)
+    add("jpegtran_crop", "JPEG tools", "JPEG transcode", "2048 x 2048 RGB, crop 1024 center", "rgb8",
+        lambda x: _oc_pkg.jpeg_transcode(jpg(x), crop=(512, 512, 1024, 1024)), None,
+        lambda x: ic.jpeg_transcode(jpg(x), crop=(512, 512, 1024, 1024)), None)
+    add("jpegtran_tiles", "JPEG tools", "JPEG transcode", "64 tiles of 256 into one image", "rgb8",
+        lambda x: _oc_pkg.jpeg_transcode(tiles(x), tiles=grid(x)), None,
+        lambda x: ic.jpeg_transcode(tiles(x), tiles=grid(x)), None)
+    add("jpeg_merge", "JPEG tools", "JPEG merge", "8 strips of 256 rows, no re-encoding", "rgb8",
+        lambda x: _oc_pkg.jpeg_merge(strips(x), tiles=(len(strips(x)), 1)), None,
+        lambda x: ic.jpeg_merge(strips(x), tiles=(len(strips(x)), 1)), None)
+
     # -- GPU texture blocks (decode only) -----------------------------------
     for key, fmt in (("bc1", 1), ("bc7", 7)):
         add(key, "Image formats", key.upper(), "2048 x 2048, decode to RGBA", key,
@@ -290,6 +337,9 @@ LOSSLESS = {"zstd", "deflate", "lz4", "brotli", "blosc2", "lzma", "bz2", "snappy
             "packbits", "bitshuffle", "png", "qoi", "jpeg2k", "jpegls", "jxl_lossless",
             "lerc", "zfp", "gzip", "isal", "floatpred", "rcomp", "aec", "pcodec", "b2nd",
             "png16", "webp_lossless", "htj2k", "bmp"}
+# Encode-only rows whose output both libraries should write byte for byte.
+SAME_STREAM = {"jpegtran", "jpegtran_prog", "jpegtran_crop", "jpegtran_tiles",
+               "jpeg_merge"}
 # Lossy decodes whose two builds round some values differently (by at most
 # one, measured); the table marks them instead of failing them.
 ROUNDING = {"jxl_lossy:decode": "both use libjxl 0.13.0; on Linux about a third of the lossy "
@@ -355,7 +405,9 @@ def once(case: str, lib: str, data: pathlib.Path) -> dict:
         rec["ms"], rec["n"], rec["cpu"] = _time(lambda: enc(x))
         rec["bytes"] = len(blob)
         if dec is None:                       # an encode-only row
-            rec["check"] = "lossy"
+            # Streams both libraries should write identically get their
+            # digest compared, as decode rows do.
+            rec["check"] = digest(blob) if name in SAME_STREAM else "lossy"
             return rec
         back = dec(blob, x)
         if name in LOSSLESS:

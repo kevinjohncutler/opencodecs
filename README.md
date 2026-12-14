@@ -476,6 +476,36 @@ registered codecs. See the [implementation plan](docs/pipeline_optimization_plan
 for priorities, source evidence, correctness prerequisites and acceptance tests.
 Run `python ci/check_pipeline_catalog.py report` for the current worklist.
 
+### Lossless JPEG transcode, crop, mosaic and merge
+
+```python
+oc.jpeg_transcode(data, *, tables=None, header=None, colorspace=None,
+                  tiles=None, crop=None, optimize=None, progressive=None,
+                  copy=None, restart=None, grayscale=None, arithmetic=None,
+                  numthreads=None, out=None) -> bytes
+oc.jpeg_merge(data, *, tables=None, header=None, colorspace=None,
+              tiles=None, out=None) -> bytes
+```
+
+`jpeg_transcode` works on DCT coefficients, so nothing is decoded to
+pixels or recompressed: it switches between sequential and progressive,
+optimizes Huffman tables, adds or removes restart markers, drops chroma,
+crops on MCU boundaries, and joins tiles (TIFF and whole-slide tiles,
+with JPEGTables or a shared header) into one image. `jpeg_merge` joins
+pieces without touching the entropy-coded data at all, renumbering
+restart markers, as for NDPI restart intervals or TIFF strips.
+
+The arguments are imagecodecs 2026.11.11's, and where both link the same
+libjpeg-turbo the output is identical byte for byte. The implementation
+is this package's own and runs decoding and encoding at the same time:
+the encoder writes each row of coefficients as the decoder finishes it,
+tiles are decoded on several threads, a crop stops decoding after its
+last row, and progressive output encodes each scan on its own thread
+and joins them in order. Against imagecodecs on a 4096 x 4096 RGB JPEG
+on Apple silicon that is 1.6x faster for a plain transcode, 1.5x for a
+crop, 2.5x to progressive, and 2.7x for 256 tiles into one image; merge
+is 2x.
+
 ### Codec registry
 
 ```python

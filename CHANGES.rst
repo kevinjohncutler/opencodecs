@@ -70,6 +70,19 @@ New:
 - AVIF: imagecodecs 2026.11.11 adopted the speed 6 default this package
   introduced in 0.7.2, so default AVIF encodes now match imagecodecs byte
   for byte (they match at every explicit speed).
+- ``opencodecs.jpeg_transcode`` and ``opencodecs.jpeg_merge``, with
+  imagecodecs 2026.11.11's arguments and byte-identical output where both
+  link the same libjpeg-turbo: lossless transcode (sequential,
+  progressive, optimized, arithmetic, restart markers, grayscale), crops
+  on MCU boundaries, mosaics of tiles with shared tables or a shared
+  header, and joining pieces at restart markers without re-encoding.
+  Written for this package rather than taken from imagecodecs. Decoding
+  and encoding overlap (the encoder writes each coefficient row as the
+  decoder finishes it), tiles decode on several threads, a crop stops
+  decoding after its last row, and each progressive scan is encoded on
+  its own thread. Against imagecodecs on a 4096 x 4096 RGB JPEG: 1.6x
+  for a plain transcode, 1.5x for a crop, 2.5x to progressive, 2.7x for
+  256 tiles into one image, and 2x for merge.
 - The ``ultrahdr`` codec registers. In 0.7.2 and earlier it never did,
   because the registry looked for a module that had been renamed; the
   ``opencodecs.uhdr`` functions also no longer need imagecodecs installed.

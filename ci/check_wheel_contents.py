@@ -47,6 +47,7 @@ MUST_SHIP_ALL_PLATFORMS = {
     # Image codecs
     "_png",
     "_jpeg",
+    "_jpegtran",
     "_jpeg2k",
     "_mozjpeg",
     "_webp",

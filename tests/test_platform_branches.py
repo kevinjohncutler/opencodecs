@@ -21,6 +21,12 @@ import tokenize
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 CATALOG = {
+    "src/opencodecs/codecs/oc_sync.c": {
+        "#ifdef _WIN32":
+            "a mutex and condition variable: Win32 SRWLOCK and "
+            "CONDITION_VARIABLE, pthreads elsewhere; the one place the "
+            "threaded JPEG transcode needs the operating system's own API",
+    },
     "setup.py": {
         '_WINDOWS = sys.platform == "win32"':
             "Windows links import libraries and has no rpath; DLLs are found "
