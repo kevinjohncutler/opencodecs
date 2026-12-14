@@ -168,30 +168,129 @@ cdef object _basic_info_to_dtype(const JxlBasicInfo* info):
 
 
 cdef _shape_from_basic_info(const JxlBasicInfo* info):
-    """Return (frame_shape, samples) for a single decoded frame.
+    """Return (frame_shape, samples, planar_extra) for one decoded frame.
 
-    v0.1 supports L (1ch), RGB, RGBA. Other configurations
-    (planar grayscale + extras) raise NotImplementedError.
+    The layouts follow imagecodecs.jpegxl_decode:
+
+    * L, LA, RGB, and RGBA are interleaved, (H, W) or (H, W, samples).
+    * Gray with extra channels and no alpha is planar, (samples, H, W):
+      plane 0 is the gray channel and plane i + 1 is extra channel i.
+      ``planar_extra`` is then the number of extra planes, else 0.
+    * Gray or RGB that also has non-alpha extra channels returns the color
+      channels plus the alpha channel if there is one; libjxl does not
+      write the other extra channels into an interleaved buffer, so they
+      are not returned (as in imagecodecs).
     """
     cdef:
         size_t color_ch = info.num_color_channels
         size_t extra_ch = info.num_extra_channels
-        size_t samples
+        size_t samples = color_ch + extra_ch
         bint has_alpha = info.alpha_bits > 0
+        int h = <int> info.ysize
+        int w = <int> info.xsize
 
-    if color_ch == 1 and extra_ch == 0:
-        return (int(info.ysize), int(info.xsize)), 1
-    if color_ch == 3 and extra_ch == 0:
-        return (int(info.ysize), int(info.xsize), 3), 3
-    if color_ch == 3 and has_alpha and extra_ch == 1:
-        return (int(info.ysize), int(info.xsize), 4), 4
-    if color_ch == 1 and has_alpha and extra_ch == 1:
-        return (int(info.ysize), int(info.xsize), 2), 2
-    raise NotImplementedError(
-        f'jxl: unsupported channel layout '
-        f'(color={color_ch}, extra={extra_ch}, alpha={has_alpha}); '
-        'v0.1 supports L, LA, RGB, RGBA only'
-    )
+    if color_ch not in (1, 3):
+        raise NotImplementedError(
+            f'jxl: unsupported number of color channels ({color_ch})')
+    if samples == 1:
+        return (h, w), 1, 0
+    if extra_ch == 0:
+        return (h, w, int(samples)), samples, 0
+    if has_alpha:
+        samples = color_ch + 1
+        return (h, w, int(samples)), samples, 0
+    if color_ch != 1:
+        return (h, w, int(color_ch)), color_ch, 0
+    return (int(samples), h, w), samples, extra_ch
+
+
+# Names and libjxl values of the imagecodecs JPEGXL.COLOR_SPACE,
+# JPEGXL.PRIMARIES, JPEGXL.TRANSFER_FUNCTION, and JPEGXL.WHITE_POINT enums,
+# which the imagecodecs-compatible keywords accept by name or number.
+_COLOR_SPACES = {'RGB': 0, 'GRAY': 1, 'XYB': 2, 'UNKNOWN': 3}
+_PRIMARIES = {'SRGB': 1, 'CUSTOM': 2, 'BT2100': 9, 'P3': 11}
+_TRANSFERS = {
+    'BT709': 1, 'UNKNOWN': 2, 'LINEAR': 8, 'SRGB': 13, 'PQ': 16,
+    'DCI': 17, 'HLG': 18, 'GAMMA': 65535,
+}
+_WHITE_POINTS = {'D65': 1, 'CUSTOM': 2, 'E': 10, 'DCI': 11}
+_TF_GAMMA = 65535
+
+
+def _enum_arg(value, dict table, str name):
+    """Return the libjxl value of an enum keyword, -1 for None.
+
+    Accepts a member name in any case, or its number (an imagecodecs
+    IntEnum member is a number). Anything else raises.
+    """
+    if value is None:
+        return -1
+    if isinstance(value, str):
+        key = value.upper()
+        if key not in table:
+            raise ValueError(
+                f'jxl: {name}={value!r} not recognized; expected one of '
+                f'{", ".join(table)}')
+        return table[key]
+    if isinstance(value, bool):
+        raise TypeError(f'jxl: {name} must be a name or a number, not bool')
+    try:
+        number = int(value.__index__())
+    except AttributeError:
+        raise TypeError(
+            f'jxl: {name} must be a name or a number; '
+            f'got {type(value).__name__}') from None
+    if number not in table.values():
+        raise ValueError(
+            f'jxl: {name}={value!r} not recognized; expected one of '
+            f'{", ".join(f"{k}={v}" for k, v in table.items())}')
+    return number
+
+
+def _color_args(primaries, transfer, whitepoint, gamma):
+    """Validate the primaries/transfer/whitepoint/gamma keywords.
+
+    Returns (primaries, transfer, white_point, gamma) as libjxl values,
+    -1 for each one not given, or None when none is given. ``gamma``
+    alone means a GAMMA transfer. Refused, where imagecodecs passes them
+    on: a GAMMA transfer without ``gamma``, a ``gamma`` with another
+    transfer, a ``gamma`` outside (0, 1], and CUSTOM primaries or white
+    point, which need chromaticities these keywords cannot carry.
+    """
+    cdef int p = _enum_arg(primaries, _PRIMARIES, 'primaries')
+    cdef int t = _enum_arg(transfer, _TRANSFERS, 'transfer')
+    cdef int wp = _enum_arg(whitepoint, _WHITE_POINTS, 'whitepoint')
+    cdef double g = 0.0
+    if p == -1 and t == -1 and wp == -1 and gamma is None:
+        return None
+    if p == _PRIMARIES['CUSTOM'] or wp == _WHITE_POINTS['CUSTOM']:
+        raise ValueError(
+            'jxl: CUSTOM primaries or white point need chromaticities, '
+            'which these keywords cannot carry; pass icc_profile instead')
+    if gamma is not None:
+        g = float(gamma)
+        if t == -1:
+            t = _TF_GAMMA
+        elif t != _TF_GAMMA:
+            raise ValueError(
+                f'jxl: gamma={gamma!r} requires transfer GAMMA; '
+                f'got transfer={transfer!r}')
+        if not (0.0 < g <= 1.0):
+            raise ValueError(
+                f'jxl: gamma={gamma!r} must be in (0, 1], for example 1/2.2')
+    elif t == _TF_GAMMA:
+        raise ValueError('jxl: transfer GAMMA requires gamma')
+    return p, t, wp, g
+
+
+def _alias(str name, value, str alias, alias_value, default=None):
+    """Merge an imagecodecs keyword spelling into ours; refuse a conflict."""
+    if alias_value is None:
+        return value
+    if value is not None and value != default and value != alias_value:
+        raise ValueError(
+            f'jxl: {name}={value!r} conflicts with {alias}={alias_value!r}')
+    return alias_value
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +358,8 @@ cdef int _RC_ERR_BUF_SIZE_MISMATCH = -4
 cdef int _RC_ERR_SET_BUFFER = -5
 cdef int _RC_ERR_SET_BIT_DEPTH = -6
 cdef int _RC_ERR_DOUBLE_ALLOC = -7
+cdef int _RC_ERR_EXTRA_SIZE = -8
+cdef int _RC_ERR_SET_EXTRA = -9
 
 
 cdef int _decode_one_frame_nogil(
@@ -267,6 +368,7 @@ cdef int _decode_one_frame_nogil(
     JxlBitDepth* bd,
     void* buf,
     size_t buf_size,
+    uint32_t n_extra,
     bint* buffer_set_io,
     bint streaming,
 ) noexcept nogil:
@@ -284,6 +386,10 @@ cdef int _decode_one_frame_nogil(
       _RC_NEED_INPUT (2)    — streaming mode, caller must refill
       <0                    — error code (see _RC_ERR_*)
 
+    ``n_extra`` > 0 is the planar layout: ``buf`` holds ``n_extra + 1``
+    planes of ``buf_size`` bytes, the color image first and extra
+    channel i in plane i + 1.
+
     Note: this fast-path nogil loop handles ``downsample=1`` only.
     The progressive native-downsample case uses a Python-level loop
     in ``JxlReader.iter_frames`` because the buffer is sized
@@ -295,6 +401,7 @@ cdef int _decode_one_frame_nogil(
         size_t out_size
         bint buffer_set = buffer_set_io[0]
         bint set_bit_depth = bd.dtype == JXL_BIT_DEPTH_FROM_CODESTREAM
+        uint32_t i
 
     while True:
         status = JxlDecoderProcessInput(dec)
@@ -328,6 +435,17 @@ cdef int _decode_one_frame_nogil(
                     dec, bd
                 ) != JXL_DEC_SUCCESS:
                     return _RC_ERR_SET_BIT_DEPTH
+            for i in range(n_extra):
+                if JxlDecoderExtraChannelBufferSize(
+                    dec, pf, &out_size, i
+                ) != JXL_DEC_SUCCESS or out_size != buf_size:
+                    return _RC_ERR_EXTRA_SIZE
+                if JxlDecoderSetExtraChannelBuffer(
+                    dec, pf,
+                    <void*> ((<uint8_t*> buf) + <size_t> (i + 1) * buf_size),
+                    buf_size, i
+                ) != JXL_DEC_SUCCESS:
+                    return _RC_ERR_SET_EXTRA
             buffer_set = True
             continue
         if status == JXL_DEC_ERROR:
@@ -432,6 +550,7 @@ cdef int _ENC_OK = 0
 cdef int _ENC_ERR_ADD_FRAME = -1
 cdef int _ENC_ERR_PROCESS = -2
 cdef int _ENC_ERR_REALLOC = -3
+cdef int _ENC_ERR_EXTRA = -4
 
 
 cdef int _add_frame_and_drain_nogil(
@@ -440,6 +559,7 @@ cdef int _add_frame_and_drain_nogil(
     JxlPixelFormat* pf,
     const void* pixels,
     size_t pixels_size,
+    uint32_t n_extra,
     bint close_input,
     uint8_t** outbuf_io,
     size_t* outbuf_capacity_io,
@@ -447,6 +567,11 @@ cdef int _add_frame_and_drain_nogil(
     JxlEncoderStatus* last_status_out,
 ) noexcept nogil:
     """One nogil block: add the frame, optionally close input, drain output.
+
+    ``n_extra`` > 0 is the planar layout: ``pixels`` holds ``n_extra + 1``
+    planes of ``pixels_size`` bytes, the first is the color image and plane
+    i + 1 is extra channel i, which libjxl takes after the frame is added
+    and before input is closed.
 
     The drain grows ``outbuf`` (doubling, capped at +32 MiB per growth) on
     JXL_ENC_NEED_MORE_OUTPUT. ``outbuf_io`` is updated in place if a realloc
@@ -464,11 +589,22 @@ cdef int _add_frame_and_drain_nogil(
         size_t used = outbuf_used_io[0]
         size_t new_capacity
         uint8_t* new_buf
+        uint32_t i
 
     status = JxlEncoderAddImageFrame(fs, pf, pixels, pixels_size)
     if status != JXL_ENC_SUCCESS:
         last_status_out[0] = status
         return _ENC_ERR_ADD_FRAME
+
+    for i in range(n_extra):
+        status = JxlEncoderSetExtraChannelBuffer(
+            fs, pf,
+            <const void*> ((<const uint8_t*> pixels)
+                           + <size_t> (i + 1) * pixels_size),
+            pixels_size, i)
+        if status != JXL_ENC_SUCCESS:
+            last_status_out[0] = status
+            return _ENC_ERR_EXTRA
 
     if close_input:
         JxlEncoderCloseInput(enc)
@@ -576,6 +712,17 @@ cdef class JxlReader:
         object _frame_shape
         size_t _samples
         size_t _frame_nbytes
+        # Planar layout (gray + non-alpha extra channels): number of extra
+        # planes after the gray one, and the bytes in one plane.
+        uint32_t _planar_extra
+        size_t _plane_nbytes
+        # Requested output color encoding (imagecodecs-compatible
+        # primaries / transfer / whitepoint / gamma); -1 = keep the image's.
+        bint _set_color
+        int _want_primaries
+        int _want_transfer
+        int _want_white_point
+        double _want_gamma
         # Native progressive downsample. 1 = full resolution (default
         # path: no progressive events, fastest at full res). 2 / 4 / 8 =
         # use libjxl's progressive decode: subscribe to
@@ -632,6 +779,13 @@ cdef class JxlReader:
         self._frame_shape = None
         self._samples = 0
         self._frame_nbytes = 0
+        self._planar_extra = 0
+        self._plane_nbytes = 0
+        self._set_color = False
+        self._want_primaries = -1
+        self._want_transfer = -1
+        self._want_white_point = -1
+        self._want_gamma = 0.0
         memset(<void*> &self._basic_info, 0, sizeof(JxlBasicInfo))
         memset(<void*> &self._color_encoding, 0, sizeof(JxlColorEncoding))
         memset(<void*> &self._pixel_format, 0, sizeof(JxlPixelFormat))
@@ -639,7 +793,16 @@ cdef class JxlReader:
 
     def __init__(self, data, *, numthreads=None, keep_orientation=False,
                  coalesce=True, parse_color=True, streaming=False,
-                 skip_frames=0, downsample=1, subsample='top-left'):
+                 skip_frames=0, downsample=1, subsample='top-left',
+                 primaries=None, transfer=None, white_point=None,
+                 gamma=None):
+        # primaries / transfer / white_point / gamma request an output
+        # color encoding, as imagecodecs.jpegxl_decode's keywords of the
+        # same names do (white_point is its ``whitepoint``). Fields not
+        # given keep the image's. Only an XYB-coded (lossy) image can be
+        # converted; asking a different encoding of any other image raises
+        # ValueError. A grayscale image has no primaries, so ``primaries``
+        # does not apply to one.
         # parse_color=True (default) subscribes to JXL_DEC_COLOR_ENCODING and
         # populates self.color from the encoded color tags. parse_color=False
         # skips that subscription and goes straight from BASIC_INFO to FULL_IMAGE,
@@ -781,7 +944,15 @@ cdef class JxlReader:
             if status != JXL_DEC_SUCCESS:
                 _raise_dec('JxlDecoderSetCoalescing', status)
 
-        cdef bint do_parse_color = bool(parse_color)
+        want = _color_args(primaries, transfer, white_point, gamma)
+        if want is not None:
+            self._set_color = True
+            (self._want_primaries, self._want_transfer,
+             self._want_white_point, self._want_gamma) = want
+
+        # A requested color encoding is applied at COLOR_ENCODING, so that
+        # event is needed, and .color then reports the output encoding.
+        cdef bint do_parse_color = bool(parse_color) or self._set_color
         self._parse_color = do_parse_color
         # Match imagecodecs: only subscribe to BASIC_INFO + FULL_IMAGE on the
         # fast path. Each subscribed event is a thread-pool sync point inside
@@ -837,6 +1008,11 @@ cdef class JxlReader:
 
         # drive until we've seen both BASIC_INFO and COLOR_ENCODING
         self._parse_header()
+        if self._planar_extra and self._downsample != 1:
+            raise NotImplementedError(
+                'jxl: downsample is not supported for the planar '
+                '(samples, height, width) layout of gray images with '
+                'extra channels')
 
     cdef _init_streaming(self, src):
         """Set up the bg-thread chunk reader and the rolling input buffer
@@ -982,9 +1158,10 @@ cdef class JxlReader:
                 ) != JXL_DEC_SUCCESS:
                     raise JxlError('JxlDecoderGetBasicInfo failed')
                 self._have_basic_info = True
-                self._frame_shape, samples = _shape_from_basic_info(
-                    &self._basic_info)
+                self._frame_shape, samples, planar_extra = (
+                    _shape_from_basic_info(&self._basic_info))
                 self._samples = <size_t> samples
+                self._planar_extra = <uint32_t> planar_extra
                 self._frame_dtype = _basic_info_to_dtype(&self._basic_info)
                 self._configure_pixel_format()
             elif status == JXL_DEC_COLOR_ENCODING:
@@ -993,11 +1170,13 @@ cdef class JxlReader:
                 # that forces libjxl to construct the ICC bytes, which is
                 # expensive (especially on Linux x86_64). Lazy ICC fetch via
                 # the .icc_profile property handles that on demand.
-                JxlDecoderGetColorAsEncodedProfile(
+                status = JxlDecoderGetColorAsEncodedProfile(
                     self._decoder,
                     JXL_COLOR_PROFILE_TARGET_DATA,
                     &self._color_encoding,
                 )
+                if self._set_color:
+                    self._apply_preferred_color(status)
                 self._have_color = True
             elif status == JXL_DEC_FRAME:
                 # We hit a frame event before BASIC_INFO+COLOR were processed.
@@ -1013,10 +1192,56 @@ cdef class JxlReader:
                 self._exhausted = True
                 break
 
+    cdef _apply_preferred_color(self, JxlDecoderStatus encoded_status):
+        """Ask libjxl for the requested output color encoding.
+
+        Same rule as imagecodecs.jpegxl_decode: compare each requested
+        field with the image's encoded profile, and only when one differs
+        call JxlDecoderSetPreferredColorProfile, which libjxl honors for
+        XYB-coded images only. Primaries are not compared for gray.
+        """
+        cdef:
+            JxlColorEncoding* enc = &self._color_encoding
+            bint changed = False
+            JxlDecoderStatus status
+        if encoded_status != JXL_DEC_SUCCESS:
+            raise ValueError(
+                'jxl: color encoding of image cannot be changed '
+                '(it is described by an ICC profile only)')
+        if (self._want_white_point != -1
+                and self._want_white_point != <int> enc.white_point):
+            enc.white_point = <JxlWhitePoint> self._want_white_point
+            changed = True
+        if (self._want_primaries != -1
+                and self._want_primaries != <int> enc.primaries
+                and enc.color_space != JXL_COLOR_SPACE_GRAY):
+            enc.primaries = <JxlPrimaries> self._want_primaries
+            changed = True
+        if self._want_transfer != -1 and (
+                self._want_transfer != <int> enc.transfer_function
+                or (self._want_transfer == _TF_GAMMA
+                    and abs(self._want_gamma - enc.gamma) > 1e-6)):
+            enc.transfer_function = (
+                <JxlTransferFunction> self._want_transfer)
+            enc.gamma = self._want_gamma
+            changed = True
+        if not changed:
+            return
+        if self._basic_info.uses_original_profile:
+            raise ValueError(
+                'jxl: color encoding of non-XYB image cannot be changed')
+        status = JxlDecoderSetPreferredColorProfile(self._decoder, enc)
+        if status != JXL_DEC_SUCCESS:
+            _raise_dec('JxlDecoderSetPreferredColorProfile', status)
+        # Report the encoding the pixels are returned in.
+        JxlDecoderGetColorAsEncodedProfile(
+            self._decoder, JXL_COLOR_PROFILE_TARGET_DATA, enc)
+
     cdef _configure_pixel_format(self):
         cdef JxlBasicInfo* info = &self._basic_info
 
-        self._pixel_format.num_channels = <uint32_t> self._samples
+        self._pixel_format.num_channels = (
+            1 if self._planar_extra else <uint32_t> self._samples)
         self._pixel_format.endianness = JXL_NATIVE_ENDIAN
         self._pixel_format.align = 0
 
@@ -1057,12 +1282,12 @@ cdef class JxlReader:
             itemsize = 2
         else:
             itemsize = 1
-        self._frame_nbytes = (
+        self._plane_nbytes = (
             <size_t> self._basic_info.xsize
             * <size_t> self._basic_info.ysize
-            * <size_t> self._samples
             * itemsize
         )
+        self._frame_nbytes = self._plane_nbytes * <size_t> self._samples
 
     # ------------------------------------------------------------------ props
 
@@ -1180,6 +1405,9 @@ cdef class JxlReader:
             _RC_ERR_SET_BUFFER: 'JxlDecoderSetImageOutBuffer failed',
             _RC_ERR_SET_BIT_DEPTH: 'JxlDecoderSetImageOutBitDepth failed',
             _RC_ERR_DOUBLE_ALLOC: 'jxl: double-allocation in decode loop',
+            _RC_ERR_EXTRA_SIZE: 'JxlDecoderExtraChannelBufferSize failed '
+                                'or does not match the plane size',
+            _RC_ERR_SET_EXTRA: 'JxlDecoderSetExtraChannelBuffer failed',
         }.get(rc, f'jxl: unknown decode error code {rc}')
         raise JxlError(msg)
 
@@ -1224,7 +1452,9 @@ cdef class JxlReader:
         while not self._exhausted:
             frame = np.empty(self._frame_shape, dtype=self._frame_dtype)
             buf_ptr = cnp.PyArray_DATA(frame)
-            expected_size = self._frame_nbytes
+            # Planar frames hand libjxl one plane per channel.
+            expected_size = (self._plane_nbytes if self._planar_extra
+                             else self._frame_nbytes)
             buffer_set = False
 
             while True:
@@ -1234,6 +1464,7 @@ cdef class JxlReader:
                         &self._pixel_format,
                         &self._bit_depth,
                         buf_ptr, expected_size,
+                        self._planar_extra,
                         &buffer_set,
                         streaming,
                     )
@@ -1471,6 +1702,17 @@ cdef class JxlWriter:
         int _color_transform  # -1=auto, 0=XYB, 1=None(RGB), 2=YCbCr
         int _modular  # -1=auto, 0=force VarDCT, 1=force modular
         bytes _icc_profile  # ICC profile bytes; if set, used instead of enum
+        # imagecodecs-compatible layout and color keywords
+        int _photometric  # -1 = from shape, else a JxlColorSpace value
+        bint _planar  # frames are (samples, height, width)
+        int _has_alpha  # -1 = not checked, 0 / 1 = must (not) have alpha
+        int _bits_per_sample  # 0 = from dtype
+        int _perceptual  # -1 = libjxl default, else the DISABLE_... value
+        bint _kw_color  # primaries/transfer/white_point/gamma given
+        int _kw_primaries, _kw_transfer, _kw_white_point  # -1 = default
+        double _kw_gamma
+        uint32_t _n_extra  # planar extra channels after the gray plane
+        size_t _plane_nbytes
 
         # first-frame validation cache
         object _first_dtype
@@ -1512,6 +1754,18 @@ cdef class JxlWriter:
         self._color_transform = -1
         self._modular = -1
         self._icc_profile = None
+        self._photometric = -1
+        self._planar = False
+        self._has_alpha = -1
+        self._bits_per_sample = 0
+        self._perceptual = -1
+        self._kw_color = False
+        self._kw_primaries = -1
+        self._kw_transfer = -1
+        self._kw_white_point = -1
+        self._kw_gamma = 0.0
+        self._n_extra = 0
+        self._plane_nbytes = 0
         self._first_dtype = None
         self._first_xsize = 0
         self._first_ysize = 0
@@ -1533,7 +1787,14 @@ cdef class JxlWriter:
                  progressive=False,
                  min_nits=None, relative_to_max_display=None,
                  linear_below=None,
-                 color_transform=None, modular=None):
+                 color_transform=None, modular=None,
+                 photometric=None, planar=None, has_alpha=None,
+                 bits_per_sample=None, primaries=None, transfer=None,
+                 white_point=None, gamma=None, perceptual_heuristics=None):
+        # The keywords after ``modular`` are imagecodecs.jpegxl_encode's
+        # (``has_alpha``, ``bits_per_sample``, ``white_point``, and
+        # ``perceptual_heuristics`` are its ``hasalpha``, ``bitspersample``,
+        # ``whitepoint``, and ``perceptualheuristics``); see encode().
         from opencodecs.core.color import parse_color, ColorSpec, JXL_TF_GAMMA
 
         # Resolve destination. dest=None means we hold the encoded bytes
@@ -1679,6 +1940,61 @@ cdef class JxlWriter:
                     f'icc_profile too short ({len(self._icc_profile)} bytes); '
                     'a valid ICC profile is at least 128 bytes')
 
+        self._photometric = _enum_arg(photometric, _COLOR_SPACES,
+                                      'photometric')
+        if planar is None or planar is False:
+            self._planar = False
+        elif planar is True:
+            self._planar = True
+        elif isinstance(planar, str) and planar.upper() in (
+                'SEPARATE', 'CONTIG'):
+            self._planar = planar.upper() == 'SEPARATE'
+        else:
+            raise ValueError(
+                f'jxl: planar={planar!r} not recognized; expected a bool, '
+                "'separate', or 'contig'")
+        if self._planar and self._photometric not in (-1, 1):
+            raise NotImplementedError(
+                'jxl: only grayscale images are supported in planar mode')
+        self._has_alpha = -1 if has_alpha is None else int(bool(has_alpha))
+        if bits_per_sample is not None:
+            self._bits_per_sample = int(bits_per_sample)
+            if self._bits_per_sample < 1:
+                raise ValueError(
+                    f'jxl: bitspersample={bits_per_sample!r} must be >= 1')
+        if perceptual_heuristics is not None:
+            # The libjxl option disables the heuristics, so it is inverted.
+            self._perceptual = 0 if perceptual_heuristics else 1
+
+        want = _color_args(primaries, transfer, white_point, gamma)
+        if want is not None:
+            if self._icc_profile is not None:
+                raise ValueError(
+                    'jxl: pass icc_profile or primaries/transfer/whitepoint/'
+                    'gamma, not both')
+            if self._photometric in (2, 3):
+                # libjxl refuses an XYB or UNKNOWN color space in an
+                # encoded color profile (imagecodecs passes it on and
+                # fails in JxlEncoderProcessOutput).
+                raise ValueError(
+                    'jxl: photometric XYB or UNKNOWN cannot be combined '
+                    'with primaries, transfer, whitepoint, or gamma')
+            if self._color_spec is not None:
+                # Redundant keywords are fine; contradicting color= is not.
+                spec = self._color_spec
+                if ((want[0] != -1 and want[0] != spec.primaries)
+                        or (want[1] != -1 and want[1] != spec.transfer)
+                        or (want[2] != -1 and want[2] != spec.white_point)
+                        or (want[1] == _TF_GAMMA
+                            and abs(want[3] - spec.gamma) > 1e-6)):
+                    raise ValueError(
+                        f'jxl: color={color!r} conflicts with the '
+                        'primaries/transfer/whitepoint/gamma keywords')
+            else:
+                self._kw_color = True
+                (self._kw_primaries, self._kw_transfer,
+                 self._kw_white_point, self._kw_gamma) = want
+
         # Output buffer is allocated lazily in _configure_from_first_frame
         # once we know the input size — mirrors imagecodecs's
         # max(32KB, srcsize / 4) heuristic so most encodes fit in the
@@ -1720,7 +2036,17 @@ cdef class JxlWriter:
             float dist
 
         # Validate / parse shape
-        if ndim == 2:
+        if self._planar and ndim == 3 and arr.shape[0] > 1:
+            # (samples, height, width): gray plane plus extra channels
+            samples = <size_t> arr.shape[0]
+            ysize = <size_t> arr.shape[1]
+            xsize = <size_t> arr.shape[2]
+            self._n_extra = <uint32_t> (samples - 1)
+        elif self._planar and ndim != 2:  # write_frame squeezes (1, H, W)
+            raise ValueError(
+                f'jxl: planar frames must be (samples, height, width); '
+                f'got shape {(<object> arr).shape}')
+        elif ndim == 2:
             ysize = <size_t> arr.shape[0]
             xsize = <size_t> arr.shape[1]
             samples = 1
@@ -1728,38 +2054,74 @@ cdef class JxlWriter:
             ysize = <size_t> arr.shape[0]
             xsize = <size_t> arr.shape[1]
             samples = <size_t> arr.shape[2]
+            if self._photometric == 1 and samples > 2:
+                raise NotImplementedError(
+                    f'jxl: {samples - 1} extra channels are not supported '
+                    'in contig mode; pass planar=True with '
+                    '(samples, height, width) data')
             if samples not in (1, 2, 3, 4):
                 raise ValueError(
                     f'jxl: last dim must be 1/2/3/4 channels (got {samples})')
         else:
             raise ValueError(
                 f'jxl: ndim={ndim}; expected 2 (Y,X) or 3 (Y,X,C)')
+        if self._photometric in (0, 2) and samples < 3:
+            raise ValueError(
+                f'jxl: photometric RGB needs 3 or 4 samples; got {samples}')
+        cdef bint is_gray = self._n_extra > 0 or samples < 3
+        cdef bint has_alpha = self._n_extra == 0 and samples in (2, 4)
+        if self._has_alpha >= 0 and bool(self._has_alpha) != has_alpha:
+            raise ValueError(
+                f'jxl: hasalpha={bool(self._has_alpha)} does not match '
+                f'data shape {(<object> arr).shape}')
 
         # dtype
         _dtype_to_jxl(arr.dtype, &jxl_dt, &bps, &exp_bps)
+        if self._bits_per_sample:
+            if exp_bps:
+                if <uint32_t> self._bits_per_sample != bps:
+                    raise ValueError(
+                        f'jxl: bitspersample={self._bits_per_sample} '
+                        f'applies to integer data only; {arr.dtype} '
+                        f'has {bps} bits')
+            elif not ((9 if bps == 16 else 1) <= self._bits_per_sample
+                      <= <int> bps):
+                # A uint16 array with 8 or fewer bits would be uint8 data,
+                # which imagecodecs refuses the same way.
+                raise ValueError(
+                    f'jxl: bitspersample={self._bits_per_sample} out of '
+                    f'range for {arr.dtype} '
+                    f'({"9-16" if bps == 16 else "1-8"})')
 
         self._first_dtype = arr.dtype
         self._first_xsize = xsize
         self._first_ysize = ysize
         self._first_samples = samples
         self._frame_nbytes = arr.nbytes
+        self._plane_nbytes = xsize * ysize * <size_t> arr.dtype.itemsize
 
         # basic_info
         JxlEncoderInitBasicInfo(&self._basic_info)
         self._basic_info.xsize = <uint32_t> xsize
         self._basic_info.ysize = <uint32_t> ysize
+        if self._bits_per_sample and not exp_bps:
+            # Samples are the raw 0 .. 2**bits - 1 values (imagecodecs'
+            # bitspersample): bit depth from the codestream, not the dtype.
+            bps = <uint32_t> self._bits_per_sample
         self._basic_info.bits_per_sample = bps
         self._basic_info.exponent_bits_per_sample = exp_bps
-        if samples == 1 or samples == 2:
+        if is_gray:
             self._basic_info.num_color_channels = 1
-            self._basic_info.num_extra_channels = 1 if samples == 2 else 0
         else:
             self._basic_info.num_color_channels = 3
-            self._basic_info.num_extra_channels = 1 if samples == 4 else 0
-        if samples in (2, 4):
+        self._basic_info.num_extra_channels = <uint32_t> (
+            samples - self._basic_info.num_color_channels)
+        if has_alpha:
             self._basic_info.alpha_bits = bps
             self._basic_info.alpha_exponent_bits = exp_bps
-        if self._lossless:
+        if self._lossless or self._perceptual == 1:
+            # Disabled perceptual heuristics also keep the original color
+            # space, as in imagecodecs.
             self._basic_info.uses_original_profile = JXL_TRUE
         if self._animation:
             self._basic_info.have_animation = JXL_TRUE
@@ -1798,16 +2160,20 @@ cdef class JxlWriter:
         if self._linear_below > 0.0:
             self._basic_info.linear_below = self._linear_below
 
-        # pixel format
-        self._pixel_format.num_channels = <uint32_t> samples
+        # pixel format; a planar frame is handed over one plane at a time
+        self._pixel_format.num_channels = (
+            1 if self._n_extra else <uint32_t> samples)
         self._pixel_format.endianness = JXL_NATIVE_ENDIAN
         self._pixel_format.align = 0
         self._pixel_format.data_type = jxl_dt
 
         memset(<void*> &self._bit_depth, 0, sizeof(JxlBitDepth))
-        self._bit_depth.dtype = JXL_BIT_DEPTH_FROM_PIXEL_FORMAT
-        self._bit_depth.bits_per_sample = bps
-        self._bit_depth.exponent_bits_per_sample = exp_bps
+        if self._bits_per_sample and not exp_bps:
+            self._bit_depth.dtype = JXL_BIT_DEPTH_FROM_CODESTREAM
+        else:
+            self._bit_depth.dtype = JXL_BIT_DEPTH_FROM_PIXEL_FORMAT
+            self._bit_depth.bits_per_sample = bps
+            self._bit_depth.exponent_bits_per_sample = exp_bps
 
         # Use container if HDR / requested
         cdef JXL_BOOL want_container = (
@@ -1831,7 +2197,6 @@ cdef class JxlWriter:
         # kCGColorSpaceExtendedLinearDisplayP3) lose information. For
         # standard profiles (sRGB, Display P3, BT.2020) the round-trip
         # is fine.
-        cdef bint is_gray = (samples in (1, 2))
         cdef const uint8_t* icc_buf
         cdef size_t icc_len
         memset(<void*> &self._color_encoding, 0, sizeof(JxlColorEncoding))
@@ -1843,7 +2208,32 @@ cdef class JxlWriter:
                 _raise_enc('JxlEncoderSetICCProfile', status,
                            JxlEncoderGetError(self._encoder))
         else:
-            if self._color_spec is None:
+            if self._kw_color:
+                # imagecodecs' rule for its primaries/transfer/whitepoint
+                # keywords: those not given default to sRGB primaries, a
+                # D65 white point, and the sRGB transfer for uint8 data or
+                # linear otherwise. Unlike color=, a PQ or HLG transfer
+                # given this way does not switch on the HDR defaults
+                # (original profile, intensity target), so the output
+                # matches imagecodecs.
+                self._color_encoding.color_space = (
+                    JXL_COLOR_SPACE_GRAY if is_gray else JXL_COLOR_SPACE_RGB)
+                self._color_encoding.white_point = <JxlWhitePoint> (
+                    self._kw_white_point if self._kw_white_point != -1
+                    else <int> JXL_WHITE_POINT_D65)
+                self._color_encoding.primaries = <JxlPrimaries> (
+                    self._kw_primaries if self._kw_primaries != -1
+                    else <int> JXL_PRIMARIES_SRGB)
+                self._color_encoding.transfer_function = (
+                    <JxlTransferFunction> (
+                        self._kw_transfer if self._kw_transfer != -1
+                        else (<int> JXL_TRANSFER_FUNCTION_SRGB
+                              if jxl_dt == JXL_TYPE_UINT8
+                              else <int> JXL_TRANSFER_FUNCTION_LINEAR)))
+                self._color_encoding.gamma = self._kw_gamma
+                self._color_encoding.rendering_intent = (
+                    JXL_RENDERING_INTENT_RELATIVE)
+            elif self._color_spec is None:
                 if jxl_dt == JXL_TYPE_UINT8:
                     JxlColorEncodingSetToSRGB(
                         &self._color_encoding,
@@ -1964,6 +2354,33 @@ cdef class JxlWriter:
                     'JxlEncoderFrameSettingsSetOption PROGRESSIVE_AC',
                     status, JxlEncoderGetError(self._encoder))
 
+        if self._perceptual >= 0:
+            status = JxlEncoderFrameSettingsSetOption(
+                self._frame_settings,
+                JXL_ENC_FRAME_SETTING_DISABLE_PERCEPTUAL_HEURISTICS,
+                <int64_t> self._perceptual,
+            )
+            if status != JXL_ENC_SUCCESS:
+                _raise_enc(
+                    'JxlEncoderFrameSettingsSetOption '
+                    'DISABLE_PERCEPTUAL_HEURISTICS', status,
+                    JxlEncoderGetError(self._encoder))
+
+        # Planar extra channels: optional channels with the image's depth,
+        # declared before the first frame (imagecodecs' planar layout).
+        cdef JxlExtraChannelInfo extra_info
+        cdef uint32_t ch
+        for ch in range(self._n_extra):
+            JxlEncoderInitExtraChannelInfo(JXL_CHANNEL_OPTIONAL, &extra_info)
+            extra_info.bits_per_sample = self._basic_info.bits_per_sample
+            extra_info.exponent_bits_per_sample = (
+                self._basic_info.exponent_bits_per_sample)
+            status = JxlEncoderSetExtraChannelInfo(
+                self._encoder, ch, &extra_info)
+            if status != JXL_ENC_SUCCESS:
+                _raise_enc('JxlEncoderSetExtraChannelInfo', status,
+                           JxlEncoderGetError(self._encoder))
+
         # Only call SetFrameBitDepth when we want a non-default bit depth
         # (i.e., FROM_CODESTREAM with a custom bits_per_sample). The default
         # FROM_PIXEL_FORMAT path doesn't need a SetFrameBitDepth call —
@@ -2032,6 +2449,13 @@ cdef class JxlWriter:
             raise RuntimeError('JxlWriter is closed')
 
         src = np.ascontiguousarray(arr)
+        if self._planar:
+            if src.ndim != 3:
+                raise ValueError(
+                    'jxl: planar frames must be (samples, height, width); '
+                    f'got shape {(<object> src).shape}')
+            if src.shape[0] == 1:
+                src = src[0]  # one sample: an ordinary gray image
 
         if not self._config_done:
             self._configure_from_first_frame(src)
@@ -2041,7 +2465,14 @@ cdef class JxlWriter:
                 raise ValueError(
                     f'jxl: frame dtype {src.dtype!r} does not match first '
                     f'frame dtype {self._first_dtype!r}')
-            if src.ndim == 2:
+            if self._n_extra:
+                if (src.ndim != 3
+                        or <size_t> src.shape[0] != self._first_samples
+                        or <size_t> src.shape[1] != self._first_ysize
+                        or <size_t> src.shape[2] != self._first_xsize):
+                    raise ValueError(
+                        'jxl: frame shape does not match first frame')
+            elif src.ndim == 2:
                 if (<size_t> src.shape[0] != self._first_ysize
                         or <size_t> src.shape[1] != self._first_xsize
                         or self._first_samples != 1):
@@ -2061,7 +2492,18 @@ cdef class JxlWriter:
                 'jxl: writer is not in animation mode; '
                 'set animation=True for multi-frame output')
 
-        framesize_bytes = <size_t> src.nbytes
+        if (self._bits_per_sample
+                and self._bits_per_sample < 8 * src.dtype.itemsize
+                and src.dtype.kind == 'u' and src.size
+                and int(src.max()) >> self._bits_per_sample):
+            # imagecodecs clips such samples; refuse rather than lose them.
+            raise ValueError(
+                f'jxl: sample value {int(src.max())} does not fit in '
+                f'bitspersample={self._bits_per_sample}')
+
+        # Planar: libjxl takes one plane at a time.
+        framesize_bytes = (self._plane_nbytes if self._n_extra
+                           else <size_t> src.nbytes)
         pixels_ptr = <const void*> cnp.PyArray_DATA(src)
         close_input = is_last or not self._animation
 
@@ -2090,6 +2532,7 @@ cdef class JxlWriter:
                 &self._pixel_format,
                 pixels_ptr,
                 framesize_bytes,
+                self._n_extra,
                 close_input,
                 &self._outbuf,
                 &self._outbuf_capacity,
@@ -2111,6 +2554,9 @@ cdef class JxlWriter:
             raise MemoryError('jxl: failed to grow output buffer')
         if rc == _ENC_ERR_ADD_FRAME:
             _raise_enc('JxlEncoderAddImageFrame', last_status,
+                       JxlEncoderGetError(self._encoder))
+        if rc == _ENC_ERR_EXTRA:
+            _raise_enc('JxlEncoderSetExtraChannelBuffer', last_status,
                        JxlEncoderGetError(self._encoder))
         if rc == _ENC_ERR_PROCESS:
             _raise_enc('JxlEncoderProcessOutput', last_status,
@@ -2256,15 +2702,72 @@ cdef class JxlWriter:
 # ---------------------------------------------------------------------------
 
 def encode(arr, *, color=None, lossless=None, quality=None, distance=None,
-           effort=5, decoding_speed=0, numthreads=None, animation=False,
-           container=False, intensity_target=None, icc_profile=None,
+           effort=5, decoding_speed=None, numthreads=None, animation=False,
+           container=None, intensity_target=None, icc_profile=None,
            progressive=False, dest=None,
            min_nits=None, relative_to_max_display=None, linear_below=None,
-           color_transform=None, modular=None):
+           color_transform=None, modular=None,
+           decodingspeed=None, usecontainer=None, photometric=None,
+           hasalpha=None, bitspersample=None, planar=None, primaries=None,
+           transfer=None, whitepoint=None, gamma=None,
+           perceptualheuristics=None):
     """Encode a single ndarray (or animation stack) to JPEG XL bytes.
 
     For a single still image, pass a 2D / 3D array. For an animation stack
     pass a (T, Y, X[, C]) array and animation=True.
+
+    imagecodecs.jpegxl_encode's keywords are accepted with its meaning:
+
+    ``decodingspeed`` and ``usecontainer`` are other spellings of
+    ``decoding_speed`` and ``container``; giving both with different
+    values raises ValueError.
+
+    ``photometric`` is the color space of the data, a JPEGXL.COLOR_SPACE
+    name or number: 'RGB', 'GRAY', 'XYB', or 'UNKNOWN'. Default 'RGB' for
+    3 or 4 samples, else 'GRAY'. 'XYB' and 'UNKNOWN' describe RGB data as
+    'RGB' does, and gray data for 'UNKNOWN'; combined with ``primaries``,
+    ``transfer``, ``whitepoint``, or ``gamma`` they raise ValueError, a
+    combination libjxl rejects. Departure: a 3D array is always (height,
+    width, samples) here unless ``animation=True``, where imagecodecs
+    reads it as (frames, height, width) when ``photometric='GRAY'``.
+
+    ``hasalpha`` checks that the last sample is (True) or is not (False)
+    an alpha channel, raising ValueError otherwise. The planar extra
+    channels below are not alpha, so with ``planar=True`` only
+    ``hasalpha=False`` passes (imagecodecs also refuses True there).
+
+    ``bitspersample`` is the number of significant bits of integer data,
+    1 to 8 for uint8 and 9 to 16 for uint16; the samples are the raw
+    values 0 to 2**bitspersample - 1. Departures: a value out of range,
+    or a sample that does not fit, raises ValueError where imagecodecs
+    falls back to the dtype width or clips; for float data only the
+    dtype width is accepted.
+
+    ``planar=True`` (or 'separate') takes gray data with extra channels
+    as (samples, height, width), or (frames, samples, height, width) with
+    ``animation=True``. Plane 0 is the gray image and the others become
+    optional extra channels with the same bit depth. Only grayscale is
+    supported, as in imagecodecs.
+
+    ``primaries``, ``transfer``, and ``whitepoint`` are JPEGXL.PRIMARIES
+    ('SRGB', 'BT2100', 'P3'), JPEGXL.TRANSFER_FUNCTION ('BT709',
+    'UNKNOWN', 'LINEAR', 'SRGB', 'PQ', 'DCI', 'HLG', 'GAMMA'), and
+    JPEGXL.WHITE_POINT ('D65', 'E', 'DCI') names or numbers. When any is
+    given, the others default to sRGB primaries, D65, and the sRGB
+    transfer for uint8 or linear otherwise. ``gamma`` is the exponent of
+    a power-law transfer in (0, 1], for example 1/2.2, and given alone
+    selects transfer 'GAMMA'. Unlike ``color=``, a PQ or HLG transfer
+    given this way keeps imagecodecs' output (no HDR intensity target or
+    forced original profile). Raises ValueError when ``color=`` says
+    otherwise, with ``icc_profile``, for 'CUSTOM' primaries or white
+    point (their chromaticities cannot be passed), and for a 'GAMMA'
+    transfer without a valid ``gamma`` or a ``gamma`` with another
+    transfer.
+
+    ``perceptualheuristics=False`` disables libjxl's perceptual
+    optimizations and keeps the original color space (float data then
+    need not be in [0, 1]); True sets them on explicitly; None leaves the
+    libjxl default.
 
     `intensity_target` (nits) populates the JXL basic-info brightness anchor.
     Most useful for linear-light HDR: set to the peak nit level represented
@@ -2281,6 +2784,16 @@ def encode(arr, *, color=None, lossless=None, quality=None, distance=None,
     to serve as web thumbnails or browse in galleries.
     """
     cdef cnp.ndarray a = np.asarray(arr)
+    decoding_speed = _alias('decoding_speed', decoding_speed,
+                            'decodingspeed', decodingspeed, default=0)
+    container = _alias('container', container, 'usecontainer',
+                       None if usecontainer is None else bool(usecontainer))
+    kw = dict(
+        photometric=photometric, planar=planar, has_alpha=hasalpha,
+        bits_per_sample=bitspersample, primaries=primaries,
+        transfer=transfer, white_point=whitepoint, gamma=gamma,
+        perceptual_heuristics=perceptualheuristics,
+    )
 
     if animation:
         if a.ndim < 3:
@@ -2298,6 +2811,7 @@ def encode(arr, *, color=None, lossless=None, quality=None, distance=None,
             linear_below=linear_below,
             color_transform=color_transform,
             modular=modular,
+            **kw,
         ) as w:
             for i in range(a.shape[0]):
                 w.write_frame(
@@ -2318,6 +2832,7 @@ def encode(arr, *, color=None, lossless=None, quality=None, distance=None,
         linear_below=linear_below,
         color_transform=color_transform,
         modular=modular,
+        **kw,
     ) as w:
         w.write_frame(a, is_last=True)
         return w.close()
@@ -2381,10 +2896,28 @@ cdef Py_ssize_t _header_pixels(data) except -1:
     return n
 
 
-def decode(data, *, numthreads=None, keep_orientation=False,
+def decode(data, *, numthreads=None, keep_orientation=None,
            coalesce=True, parse_color=False, streaming=False,
-           index=None, downsample=1, subsample='top-left'):
+           index=None, downsample=1, subsample='top-left',
+           keeporientation=None, primaries=None, transfer=None,
+           whitepoint=None, gamma=None):
     """Decode a JPEG XL bytes/path into a numpy array (single ndarray).
+
+    The layout follows imagecodecs.jpegxl_decode: (height, width) or
+    (height, width, samples) for L, LA, RGB, and RGBA; a gray image with
+    non-alpha extra channels is planar, (samples, height, width), with
+    the extra channels after the gray plane; for gray or RGB images that
+    also have other extra channels, only the color channels and alpha
+    are returned. Frames stack along a leading axis.
+
+    ``keeporientation`` is imagecodecs' spelling of ``keep_orientation``.
+    ``primaries``, ``transfer``, ``whitepoint``, and ``gamma`` request an
+    output color encoding with the names and numbers jpegxl_encode
+    accepts (see encode); fields not given keep the image's, and
+    ``gamma`` alone means transfer 'GAMMA'. Only XYB-coded (lossy) images
+    can be converted, and asking a different encoding of another image
+    raises ValueError, as in imagecodecs. ``primaries`` does not apply to
+    a grayscale image, which has none.
 
     Defaults to ``parse_color=False`` for the fast decode path — matches
     imagecodecs.jpegxl_decode's deliberate non-subscription to
@@ -2411,6 +2944,10 @@ def decode(data, *, numthreads=None, keep_orientation=False,
     way, only the speed differs.
     """
     cdef int skip = int(index) if index is not None else 0
+    keep_orientation = bool(_alias(
+        'keep_orientation', keep_orientation, 'keeporientation',
+        None if keeporientation is None else bool(keeporientation),
+        default=False))
     from opencodecs.core.parallel import auto_threads, parallel_call
     if numthreads is None:
         # Size the runner to the image: libjxl's own default is one
@@ -2425,6 +2962,8 @@ def decode(data, *, numthreads=None, keep_orientation=False,
         parse_color=parse_color, streaming=streaming,
         skip_frames=skip, downsample=downsample,
         subsample=subsample,
+        primaries=primaries, transfer=transfer, white_point=whitepoint,
+        gamma=gamma,
     ) as r:
         if index is None:
             return r.read()

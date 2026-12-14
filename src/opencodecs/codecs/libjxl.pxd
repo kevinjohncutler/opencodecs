@@ -144,6 +144,26 @@ cdef extern from "jxl/codestream_header.h" nogil:
         uint32_t duration
         JXL_BOOL is_last
 
+    # Cython takes the values from the header; only the names are listed.
+    ctypedef enum JxlExtraChannelType:
+        JXL_CHANNEL_ALPHA
+        JXL_CHANNEL_DEPTH
+        JXL_CHANNEL_SPOT_COLOR
+        JXL_CHANNEL_SELECTION_MASK
+        JXL_CHANNEL_BLACK
+        JXL_CHANNEL_CFA
+        JXL_CHANNEL_THERMAL
+        JXL_CHANNEL_UNKNOWN
+        JXL_CHANNEL_OPTIONAL
+
+    ctypedef struct JxlExtraChannelInfo:
+        JxlExtraChannelType type
+        uint32_t bits_per_sample
+        uint32_t exponent_bits_per_sample
+        uint32_t dim_shift
+        uint32_t name_length
+        JXL_BOOL alpha_premultiplied
+
 
 cdef extern from "jxl/parallel_runner.h" nogil:
 
@@ -247,6 +267,16 @@ cdef extern from "jxl/decode.h" nogil:
     )
     JxlDecoderStatus JxlDecoderSetImageOutBitDepth(
         JxlDecoder* dec, const JxlBitDepth* bit_depth)
+    JxlDecoderStatus JxlDecoderGetExtraChannelInfo(
+        const JxlDecoder* dec, size_t index, JxlExtraChannelInfo* info)
+    JxlDecoderStatus JxlDecoderExtraChannelBufferSize(
+        const JxlDecoder* dec, const JxlPixelFormat* format, size_t* size,
+        uint32_t index)
+    JxlDecoderStatus JxlDecoderSetExtraChannelBuffer(
+        JxlDecoder* dec, const JxlPixelFormat* format,
+        void* buffer, size_t size, uint32_t index)
+    JxlDecoderStatus JxlDecoderSetPreferredColorProfile(
+        JxlDecoder* dec, const JxlColorEncoding* color_encoding)
     JxlDecoderStatus JxlDecoderFlushImage(JxlDecoder* dec)
 
     JxlDecoderStatus JxlDecoderSetKeepOrientation(JxlDecoder* dec,
@@ -289,6 +319,7 @@ cdef extern from "jxl/encode.h" nogil:
         JXL_ENC_FRAME_SETTING_PROGRESSIVE_AC
         JXL_ENC_FRAME_SETTING_MODULAR
         JXL_ENC_FRAME_SETTING_COLOR_TRANSFORM
+        JXL_ENC_FRAME_SETTING_DISABLE_PERCEPTUAL_HEURISTICS
 
     JxlEncoder* JxlEncoderCreate(void* memory_manager)
     void JxlEncoderDestroy(JxlEncoder* enc)
@@ -339,6 +370,14 @@ cdef extern from "jxl/encode.h" nogil:
         const JxlPixelFormat* pixel_format,
         const void* buffer, size_t size,
     )
+    void JxlEncoderInitExtraChannelInfo(JxlExtraChannelType type,
+                                        JxlExtraChannelInfo* info)
+    JxlEncoderStatus JxlEncoderSetExtraChannelInfo(
+        JxlEncoder* enc, size_t index, const JxlExtraChannelInfo* info)
+    JxlEncoderStatus JxlEncoderSetExtraChannelBuffer(
+        const JxlEncoderFrameSettings* frame_settings,
+        const JxlPixelFormat* pixel_format, const void* buffer, size_t size,
+        uint32_t index)
     void JxlEncoderCloseInput(JxlEncoder* enc)
     JxlEncoderStatus JxlEncoderFlushInput(JxlEncoder* enc)
     JxlEncoderStatus JxlEncoderProcessOutput(JxlEncoder* enc,
