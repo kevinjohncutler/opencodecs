@@ -283,3 +283,96 @@ def test_rice_decode_rejects_truncated_payload(dtype, bytes_per_pixel):
         with pytest.raises(rcomp.RcompError):
             rcomp.decode_raw(payload[:clen], nelements=64, blocksize=32,
                              bytes_per_pixel=bytes_per_pixel)
+
+
+# ---------------------------------------------------------------------------
+# Float quantization: every method of the FITS standard, read as astropy
+# (cfitsio) reads it. FITS Standard 4.0, section 10.2.
+# ---------------------------------------------------------------------------
+
+
+def _noisy_float(seed=0, shape=(40, 96)):
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[:shape[0], :shape[1]]
+    return (100 + 10 * np.sin(x / 7.0) + rng.normal(0, 2, shape)).astype(np.float32)
+
+
+@pytest.mark.parametrize("ctype", ["RICE_1", "GZIP_1", "GZIP_2", "HCOMPRESS_1"])
+@pytest.mark.parametrize("method", ["NO_DITHER", "SUBTRACTIVE_DITHER_1",
+                                    "SUBTRACTIVE_DITHER_2"])
+def test_quantized_floats_match_astropy(tmp_path, ctype, method):
+    """The subtractive dithers add the standard's random offsets before
+    rounding, which the decoder must subtract; reading them as NO_DITHER
+    was off by up to one quantization step in every pixel."""
+    img = _noisy_float()
+    img[3, 5] = 0.0                     # SUBTRACTIVE_DITHER_2 keeps it exact
+    p = tmp_path / f"q_{ctype}_{method}.fits"
+    astropy_fits.HDUList([
+        astropy_fits.PrimaryHDU(),
+        astropy_fits.CompImageHDU(img, compression_type=ctype,
+                                  quantize_method={"NO_DITHER": -1,
+                                                   "SUBTRACTIVE_DITHER_1": 1,
+                                                   "SUBTRACTIVE_DITHER_2": 2}[method],
+                                  dither_seed=17),
+    ]).writeto(p)
+    ours = FitsStream(p).hdu(1).asarray()
+    theirs = astropy_fits.open(p)[1].data
+    if method == "NO_DITHER":
+        np.testing.assert_array_equal(ours, theirs)
+    else:
+        # cfitsio's (i - r + 0.5) * scale + zero is one multiply-add, which
+        # a compiler may fuse (one rounding, as clang does on arm64) or
+        # not, so astropy's own result can move by one unit in the last
+        # place between builds.
+        np.testing.assert_array_max_ulp(ours, theirs, maxulp=1)
+    if method == "SUBTRACTIVE_DITHER_2":
+        assert ours[3, 5] == 0.0
+
+
+def test_quantized_float_nans_match_astropy(tmp_path):
+    img = _noisy_float(1)
+    img[0, :4] = np.nan
+    img[17, 30] = np.nan
+    p = tmp_path / "q_nan.fits"
+    astropy_fits.HDUList([
+        astropy_fits.PrimaryHDU(),
+        astropy_fits.CompImageHDU(img, compression_type="RICE_1",
+                                  quantize_method=1),
+    ]).writeto(p)
+    ours = FitsStream(p).hdu(1).asarray()
+    theirs = astropy_fits.open(p)[1].data
+    np.testing.assert_array_equal(np.isnan(ours), np.isnan(theirs))
+    np.testing.assert_array_max_ulp(ours[~np.isnan(ours)], theirs[~np.isnan(theirs)],
+                                    maxulp=1)
+    assert np.isnan(ours[0, :4]).all() and np.isnan(ours[17, 30])
+
+
+def test_quantization_without_zquantiz_keyword(tmp_path):
+    """ZQUANTIZ is optional and defaults to NO_DITHER; astropy 8 omits it
+    for that default. The ZSCALE column is what marks a quantized image."""
+    img = (np.arange(32 * 64, dtype=np.float32).reshape(32, 64) / 100.0)
+    p = tmp_path / "q_nokey.fits"
+    astropy_fits.HDUList([
+        astropy_fits.PrimaryHDU(),
+        astropy_fits.CompImageHDU(img, compression_type="RICE_1",
+                                  quantize_method=-1),
+    ]).writeto(p)
+    with astropy_fits.open(p, disable_image_compression=True) as raw:
+        raw[1].header.pop("ZQUANTIZ", None)
+        raw.writeto(tmp_path / "q_nokey2.fits")
+    for path in (p, tmp_path / "q_nokey2.fits"):
+        np.testing.assert_array_equal(FitsStream(path).hdu(1).asarray(),
+                                      astropy_fits.open(path)[1].data)
+
+
+def test_dither_sequence_matches_the_standard():
+    """FITS Standard 4.0, section 10.2.2: Park-Miller with a = 16807 and
+    m = 2**31 - 1, seeded with 1; each value is the new seed over m."""
+    from opencodecs._fits_compressed import _dither_sequence
+    r = _dither_sequence()
+    m = 2147483647
+    assert r.shape == (10000,)
+    assert r.dtype == np.float32                     # as cfitsio stores it
+    assert r[0] == np.float32(16807 / m)
+    assert r[1] == np.float32((16807 * 16807 % m) / m)
+    assert ((r > 0) & (r < 1)).all()

@@ -77,10 +77,12 @@ def decode_raw(
         ``ZNAME``/``ZVAL`` cards — caller pulls it out and passes
         here.
     bytes_per_pixel : int
-        4 (int32, the common case) or 8 (int64). H-compress doesn't
-        natively support 1/2-byte input; for ZBITPIX=16 tiles the
-        FITS encoder up-casts to int32 before encoding and we cast
-        back on return.
+        4 decodes in 32-bit arithmetic (``fits_hdecompress``), 8 in
+        64-bit arithmetic (``fits_hdecompress64``); both return int32,
+        as cfitsio does. cfitsio decodes 8- and 16-bit images with the
+        former and everything deeper, quantized floats included, with
+        the latter: their samples sit near -2**31, where the 32-bit
+        inverse H-transform's sums overflow.
     max_pixels : int
         Safety cap on the staging buffer size — bigger tiles raise.
         Default 16 megapixels covers any tile size that makes sense
@@ -89,7 +91,7 @@ def decode_raw(
     Returns
     -------
     (ndarray, ny, nx)
-        Decoded tile as an ``int32`` or ``int64`` ndarray of length
+        Decoded tile as an ``int32`` ndarray of length
         ``ny * nx``. Caller reshapes to ``(nx, ny)`` (slow-first,
         numpy convention).
     """
@@ -162,10 +164,14 @@ def decode_raw(
                     f"fits_hdecompress64: invalid shape ({ny}, {nx})"
                 )
             total = ny * nx
-            out = np.empty(total, dtype=np.int64)
-            dst64 = <long long*> cnp.PyArray_DATA(out)
+            # fits_hdecompress64 decodes in 64-bit arithmetic, then packs
+            # the results back into the buffer as 4-byte ints (the loop
+            # at its end), so the output is read as int32. It read them
+            # as int64 here, which gave garbage.
+            out = np.empty(total, dtype=np.int32)
+            dst32 = <int*> cnp.PyArray_DATA(out)
             for i in range(total):
-                dst64[i] = a64[i]
+                dst32[i] = (<int*> a64)[i]
         finally:
             free(a64)
         return out, ny, nx

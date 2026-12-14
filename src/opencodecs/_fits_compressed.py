@@ -44,6 +44,71 @@ from .core.parallel import resolve_workers, run_batched
 from .codecs._rcomp import decode_raw as _rice_decode_raw, RcompError
 
 
+def _dither_sequence() -> np.ndarray:
+    """The 10000 uniform deviates the FITS standard defines for dithering.
+
+    FITS Standard 4.0, section 10.2.2: the Park-Miller generator with
+    a = 16807 and m = 2**31 - 1, seeded with 1, each value seed / m.
+    Encoders and decoders must reproduce it exactly: the seeds are
+    computed in double precision as written there, and each value is
+    then stored as a 32-bit float, as cfitsio stores it, which is what
+    every quantized file in practice was written with.
+    """
+    out = np.empty(10000, np.float32)
+    a, m, seed = 16807.0, 2147483647.0, 1.0
+    for i in range(10000):
+        temp = a * seed
+        seed = temp - m * int(temp / m)
+        out[i] = seed / m
+    return out
+
+
+_DITHER = None
+_NULL_VALUE = -2147483647      # quantized NaN, cfitsio's default ZBLANK
+_ZERO_VALUE = -2147483646      # SUBTRACTIVE_DITHER_2's exact zero
+
+
+def _dequantize(ints, scale, zero, method, row, zdither0, zblank):
+    """Undo float quantization for one tile (FITS Standard 4.0, 10.2).
+
+    ``method`` is ZQUANTIZ: NO_DITHER gives ``i * scale + zero``; the
+    subtractive dithers subtract the tile's random offsets, which start
+    at index ``(row + zdither0 - 1) % 10000`` of :func:`_dither_sequence`
+    for the 0-based tile ``row``, before scaling. SUBTRACTIVE_DITHER_2
+    also stores an exact 0.0 as -2147483646. Integers equal to
+    ``zblank`` are NaN.
+    """
+    global _DITHER
+    i = np.asarray(ints).astype(np.int64).ravel()
+    if method in ("SUBTRACTIVE_DITHER_1", "SUBTRACTIVE_DITHER_2"):
+        if _DITHER is None:
+            _DITHER = _dither_sequence()
+        r = _DITHER
+        iseed = (row + zdither0 - 1) % 10000
+        nextrand = int(r[iseed] * 500)
+        # The offsets run through the sequence from nextrand, and when
+        # they reach its end restart at a new index taken from the next
+        # seed, so they are copied a run at a time.
+        offsets = np.empty(i.size, np.float32)
+        pos = 0
+        while pos < i.size:
+            take = min(i.size - pos, 10000 - nextrand)
+            offsets[pos:pos + take] = r[nextrand:nextrand + take]
+            pos += take
+            nextrand += take
+            if nextrand == 10000:
+                iseed = (iseed + 1) % 10000
+                nextrand = int(r[iseed] * 500)
+        values = (i - offsets.astype(np.float64) + 0.5) * scale + zero
+        if method == "SUBTRACTIVE_DITHER_2":
+            values[i == _ZERO_VALUE] = 0.0
+    else:
+        values = i * scale + zero
+    if zblank is not None:
+        values[i == zblank] = np.nan
+    return values
+
+
 _BITPIX_TO_DTYPE_SIGNED = {
     8:   np.dtype("u1"),   # FITS BITPIX=8 is unsigned per spec
     16:  np.dtype(">i2"),
@@ -184,13 +249,27 @@ def decompress_image(
     if out_dtype is None:
         raise ValueError(f"compressed FITS: unsupported ZBITPIX={zbitpix}")
 
-    # Lossy float compression: when ZBITPIX is float (-32 / -64) AND
-    # ZQUANTIZ is set, tile bytes hold INT32 quantized samples (not
-    # float bytes). Per-tile ZSCALE / ZZERO scalar columns hold the
-    # affine reverse: ``float = int * ZSCALE + ZZERO``.
+    # Lossy float compression: a float image (ZBITPIX -32 / -64) whose
+    # tiles were quantized holds INT32 samples, with ZSCALE / ZZERO (a
+    # column per tile, or a header keyword for every tile) giving
+    # ``float = int * ZSCALE + ZZERO``. The standard ties quantization
+    # to ZSCALE; ZQUANTIZ is optional and defaults to NO_DITHER, and
+    # astropy 8 no longer writes it for that default. This tested for
+    # ZQUANTIZ alone, so those files decoded to the unscaled integers.
+    # ZQUANTIZ = 'NONE' marks a float image compressed losslessly.
+    zquantiz = str(header.get("ZQUANTIZ", "NO_DITHER")).strip().upper()
+    has_zscale = "ZSCALE" in header or any(
+        str(header.get(f"TTYPE{c}", "")).strip().upper() == "ZSCALE"
+        for c in range(1, int(header.get("TFIELDS", 0)) + 1))
     is_quantized_float = (
-        zbitpix < 0 and header.get("ZQUANTIZ") is not None
-    )
+        zbitpix < 0 and zquantiz != "NONE"
+        and (has_zscale or header.get("ZQUANTIZ") is not None))
+    if zquantiz not in ("NONE", "NO_DITHER", "SUBTRACTIVE_DITHER_1",
+                        "SUBTRACTIVE_DITHER_2"):
+        raise NotImplementedError(
+            f"compressed FITS: ZQUANTIZ={zquantiz!r} is not a quantization "
+            f"method of the FITS standard")
+    zdither0 = int(header.get("ZDITHER0", 1))
 
     if znaxis != 2:
         raise NotImplementedError(
@@ -237,6 +316,7 @@ def decompress_image(
     uncomp_col_offset = -1
     zscale_col_offset = -1
     zzero_col_offset = -1
+    zblank_col_offset = -1
     is_q = False
     gzip_is_q = False
     uncomp_is_q = False
@@ -280,6 +360,8 @@ def decompress_image(
                 zscale_col_offset = cursor
             elif ttype == "ZZERO":
                 zzero_col_offset = cursor
+            elif ttype == "ZBLANK":
+                zblank_col_offset = cursor
             cursor += _scalar_tform_size(tform)
     if comp_col_offset < 0:
         raise ValueError(
@@ -413,14 +495,16 @@ def decompress_image(
             tile_arr = np.frombuffer(payload, dtype=tile_decode_dtype)
         elif tile_ztype == "HCOMPRESS_1":
             from .codecs._hcomp import decode_raw as _hcomp_decode_raw
-            # cfitsio's H-decompress returns ints regardless of the
+            # cfitsio's H-decompress returns int32 regardless of the
             # original BITPIX. The ``SMOOTH`` parameter is stored in
-            # ZNAMEn/ZVALn (default 0). HCOMPRESS_1's bytes-per-pixel
-            # for the decode buffer is 4 for ZBITPIX 8/16/32 and 8
-            # for ZBITPIX 64 — that's the type cfitsio decodes into,
-            # not the original BITPIX.
+            # ZNAMEn/ZVALn (default 0). cfitsio (imcompress.c) decodes
+            # 8- and 16-bit images in 32-bit arithmetic and everything
+            # deeper in 64-bit (fits_hdecompress64), as astropy does: a
+            # quantized float's samples sit near -2**31, where the
+            # 32-bit inverse transform's sums overflow and every pixel
+            # of the tile came out wrong.
             smooth = zparams.get("SMOOTH", 0)
-            hc_bpp = 8 if zbitpix == 64 else 4
+            hc_bpp = 4 if zbitpix in (8, 16) else 8
             raw_arr, ny_h, nx_h = _hcomp_decode_raw(
                 payload, smooth=smooth, bytes_per_pixel=hc_bpp,
             )
@@ -453,8 +537,9 @@ def decompress_image(
         # Skip for fallback tiles (gzip / uncompressed) — those hold
         # the original float bytes already.
         if tile_is_quantized:
-            scale = 1.0
-            zero = 0.0
+            scale = float(header.get("ZSCALE", 1.0))
+            zero = float(header.get("ZZERO", 0.0))
+            zblank = header.get("ZBLANK")
             if zscale_col_offset >= 0:
                 scale = struct.unpack(
                     ">d",
@@ -467,8 +552,15 @@ def decompress_image(
                     buf[row_byte + zzero_col_offset
                         : row_byte + zzero_col_offset + 8],
                 )[0]
-            float_tile = (
-                tile_arr.astype(np.float64) * scale + zero
+            if zblank_col_offset >= 0:
+                zblank = struct.unpack(
+                    ">i",
+                    buf[row_byte + zblank_col_offset
+                        : row_byte + zblank_col_offset + 4],
+                )[0]
+            float_tile = _dequantize(
+                tile_arr, scale, zero, zquantiz, row_idx, zdither0,
+                None if zblank is None else int(zblank),
             ).astype(out_dtype)
             out[y0:y1, x0:x1] = float_tile.reshape(tile_h, tile_w)
         else:
