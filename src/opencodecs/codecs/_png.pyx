@@ -447,9 +447,12 @@ def _filter_option(filter_choice, filter):
     PNG.FILTER values (NO=0, NONE=8, SUB=16, UP=32, AVG=64, PAETH=128,
     FAST=56, ALL=248) are the libpng PNG_FILTER_* bits, which are also
     the libspng SPNG_FILTER_CHOICE bits, so they pass straight through;
-    0 writes every row unfiltered in both libraries. Its member names
-    work as strings too. None means libspng's own default (try all
-    five filters).
+    0 writes every row unfiltered in both libraries. 1-4 are the PNG
+    filter type numbers (sub, up, average, paeth), one filter for every
+    row, as libpng reads them. Its member names work as strings too.
+    None means libspng's own default (try all five filters). A value
+    libpng would quietly treat as no filtering (5-7, or bits outside
+    PNG_ALL_FILTERS) raises.
     """
     if filter is not None:
         if filter_choice is not _UNSET:
@@ -467,6 +470,13 @@ def _filter_option(filter_choice, filter):
                 f'; expected one of {sorted(_FILTER_CHOICE_MAP)}')
         return _FILTER_CHOICE_MAP[key]
     choice = int(filter_choice)
+    if 1 <= choice <= 4:
+        # The PNG filter type numbers, which libpng's png_set_filter (and
+        # so imagecodecs 2026.11.11, whose PNG.FILTER is an IntFlag
+        # passed through to it) takes as one filter for every row:
+        # 1 sub, 2 up, 3 average, 4 paeth (PNG specification section 9.2).
+        return (SPNG_FILTER_CHOICE_SUB, SPNG_FILTER_CHOICE_UP,
+                SPNG_FILTER_CHOICE_AVG, SPNG_FILTER_CHOICE_PAETH)[choice - 1]
     if choice < 0 or choice & ~SPNG_FILTER_CHOICE_ALL:
         raise PngOptionError(
             f'PNG encode: filter bitmask {choice} has bits outside '

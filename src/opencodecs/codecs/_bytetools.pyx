@@ -15,7 +15,7 @@ runs in parallel across threads (vs the GIL-serialized numpy path).
 """
 
 from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AsString
-from libc.stdint cimport uint8_t, uint32_t, uint64_t
+from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t
 cimport cython
 
 cdef extern from "Python.h":
@@ -750,3 +750,369 @@ def place_windows(src, out, const int64_t[:, ::1] windows):
                 continue
             for r in range(rows):
                 memcpy(&d[dr + r, dc], &s[so + r * ss], <size_t> nb)
+
+
+ctypedef fused _pack_t:
+    uint8_t
+    uint16_t
+    uint32_t
+    uint64_t
+
+
+cdef Py_ssize_t _pack_kernel(const _pack_t* src, Py_ssize_t count, int bits,
+                             Py_ssize_t runlen, bint lsb_first,
+                             uint8_t* dst, uint64_t* seen) noexcept nogil:
+    """Pack ``count`` samples of ``bits`` bits (<= 56) into ``dst``.
+
+    Samples shift into a 64-bit accumulator and whole bytes leave it,
+    most significant bit first (TIFF, imagecodecs' default) or least
+    significant first. With ``runlen``, each run of that many samples
+    ends on a byte boundary, zero-padded. Returns the bytes written, and
+    in ``seen`` the OR of every sample, so the caller can tell whether
+    one had bits above ``bits`` without a second pass over the input.
+    """
+    cdef uint64_t acc = 0, ored = 0, v
+    cdef uint64_t mask = ((<uint64_t> 1) << bits) - 1
+    cdef int nacc = 0
+    cdef Py_ssize_t i, o = 0, inrun = 0
+    if lsb_first:
+        for i in range(count):
+            v = <uint64_t> src[i]
+            ored |= v
+            acc |= (v & mask) << nacc
+            nacc += bits
+            while nacc >= 8:
+                dst[o] = <uint8_t> acc
+                o += 1
+                acc >>= 8
+                nacc -= 8
+            if runlen:
+                inrun += 1
+                if inrun == runlen:
+                    inrun = 0
+                    if nacc:
+                        dst[o] = <uint8_t> acc
+                        o += 1
+                        acc = 0
+                        nacc = 0
+        if nacc:
+            dst[o] = <uint8_t> acc
+            o += 1
+    else:
+        for i in range(count):
+            v = <uint64_t> src[i]
+            ored |= v
+            acc = (acc << bits) | (v & mask)
+            nacc += bits
+            while nacc >= 8:
+                nacc -= 8
+                dst[o] = <uint8_t> (acc >> nacc)
+                o += 1
+            if runlen:
+                inrun += 1
+                if inrun == runlen:
+                    inrun = 0
+                    if nacc:
+                        dst[o] = <uint8_t> (acc << (8 - nacc))
+                        o += 1
+                        nacc = 0
+            acc &= ((<uint64_t> 1) << nacc) - 1
+        if nacc:
+            dst[o] = <uint8_t> (acc << (8 - nacc))
+            o += 1
+    seen[0] = ored
+    return o
+
+
+cdef Py_ssize_t _pack_kernel32(const _pack_t* src, Py_ssize_t count, int bits,
+                               bint lsb_first, uint8_t* dst,
+                               uint64_t* seen) noexcept nogil:
+    """:func:`_pack_kernel` for ``bits`` <= 32 and no run padding.
+
+    The accumulator fills to 32 bits and four bytes leave it together,
+    with no per-byte loop. Bits above the ones still to be written are
+    left in the accumulator rather than masked: the store takes only the
+    32 bits below them. 16 M 12-bit samples took 24.9 ms the byte-at-a-
+    time way, against 23.5 ms for imagecodecs.
+    """
+    cdef uint64_t acc = 0, ored = 0, v
+    cdef uint64_t mask = ((<uint64_t> 1) << bits) - 1
+    cdef uint32_t w
+    cdef int nacc = 0
+    cdef Py_ssize_t i, o = 0
+    if lsb_first:
+        for i in range(count):
+            v = <uint64_t> src[i]
+            ored |= v
+            acc |= (v & mask) << nacc
+            nacc += bits
+            if nacc >= 32:
+                w = <uint32_t> acc
+                dst[o] = <uint8_t> w
+                dst[o + 1] = <uint8_t> (w >> 8)
+                dst[o + 2] = <uint8_t> (w >> 16)
+                dst[o + 3] = <uint8_t> (w >> 24)
+                o += 4
+                acc >>= 32
+                nacc -= 32
+        while nacc > 0:
+            dst[o] = <uint8_t> acc
+            o += 1
+            acc >>= 8
+            nacc -= 8
+    else:
+        for i in range(count):
+            v = <uint64_t> src[i]
+            ored |= v
+            acc = (acc << bits) | (v & mask)
+            nacc += bits
+            if nacc >= 32:
+                nacc -= 32
+                w = <uint32_t> (acc >> nacc)
+                dst[o] = <uint8_t> (w >> 24)
+                dst[o + 1] = <uint8_t> (w >> 16)
+                dst[o + 2] = <uint8_t> (w >> 8)
+                dst[o + 3] = <uint8_t> w
+                o += 4
+        while nacc >= 8:
+            nacc -= 8
+            dst[o] = <uint8_t> (acc >> nacc)
+            o += 1
+        if nacc:
+            dst[o] = <uint8_t> (acc << (8 - nacc))
+            o += 1
+    seen[0] = ored
+    return o
+
+
+def packints_encode(values, int bits, Py_ssize_t runlen=0, bint lsb_first=False):
+    """Pack unsigned samples into a bitstream, the inverse of
+    :func:`unpackints_into` (and of its LSB-first counterpart).
+
+    ``values`` is a C-contiguous 1-D uint8/16/32/64 array; a sample with
+    bits above ``bits`` (1-56) raises ValueError, checked in the same
+    pass rather than masked off as imagecodecs does. ``runlen`` pads
+    each run of that many samples to a byte, as TIFF pads rows. One
+    native loop without the GIL; the NumPy packbits path it replaces
+    expanded every sample to ``bits`` bytes first.
+    """
+    cdef Py_ssize_t count = values.shape[0]
+    cdef Py_ssize_t nbytes
+    cdef bytes out
+    cdef uint8_t* d
+    cdef const uint8_t[::1] v8
+    cdef const uint16_t[::1] v16
+    cdef const uint32_t[::1] v32
+    cdef const uint64_t[::1] v64
+    cdef Py_ssize_t written = 0
+    cdef uint64_t seen = 0
+    if bits < 1 or bits > 56:
+        raise ValueError(f"packints_encode: bits must be 1 to 56, got {bits}")
+    if runlen < 0:
+        raise ValueError("packints_encode: runlen must be >= 0")
+    if runlen:
+        nbytes = (count // runlen) * ((runlen * bits + 7) // 8) + \
+            ((count % runlen) * bits + 7) // 8
+    else:
+        nbytes = (count * bits + 7) // 8
+    out = PyBytes_FromStringAndSize(NULL, nbytes)
+    if count == 0:
+        return out
+    d = <uint8_t*> PyBytes_AsString(out)
+    itemsize = values.dtype.itemsize
+    # Runs that are a whole number of bytes need no padding.
+    cdef bint use32 = bits <= 32 and (runlen == 0 or (runlen * bits) % 8 == 0)
+    if itemsize == 1:
+        v8 = values
+        with nogil:
+            if use32:
+                written = _pack_kernel32(&v8[0], count, bits, lsb_first, d, &seen)
+            else:
+                written = _pack_kernel(&v8[0], count, bits, runlen, lsb_first, d, &seen)
+    elif itemsize == 2:
+        v16 = values
+        with nogil:
+            if use32:
+                written = _pack_kernel32(&v16[0], count, bits, lsb_first, d, &seen)
+            else:
+                written = _pack_kernel(&v16[0], count, bits, runlen, lsb_first, d, &seen)
+    elif itemsize == 4:
+        v32 = values
+        with nogil:
+            if use32:
+                written = _pack_kernel32(&v32[0], count, bits, lsb_first, d, &seen)
+            else:
+                written = _pack_kernel(&v32[0], count, bits, runlen, lsb_first, d, &seen)
+    elif itemsize == 8:
+        v64 = values
+        with nogil:
+            if use32:
+                written = _pack_kernel32(&v64[0], count, bits, lsb_first, d, &seen)
+            else:
+                written = _pack_kernel(&v64[0], count, bits, runlen, lsb_first, d, &seen)
+    else:
+        raise ValueError(f"packints_encode: unsupported item size {itemsize}")
+    if seen >> bits:
+        raise ValueError(
+            f"packints: sample value {int(values.max())} does not fit in "
+            f"{bits} bits")
+    if written != nbytes:
+        raise RuntimeError(f"packints_encode wrote {written} of {nbytes} bytes")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# netCDF-C BitRound over the raw bits of float16/32/64 samples.
+# ---------------------------------------------------------------------------
+
+ctypedef fused _round_t:
+    uint16_t
+    uint32_t
+    uint64_t
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef void _bitround_kernel(const _round_t* src, _round_t* dst, Py_ssize_t n,
+                           _round_t shave, _round_t half, _round_t magnitude,
+                           _round_t exponent, _round_t fill,
+                           bint has_fill) noexcept nogil:
+    # One select per sample, so the compiler can vectorize the loop:
+    # +-0, infinities, NaN and the netCDF fill value pass through, as in
+    # netCDF-C (`val != fill && val != 0.0 && !isnan(val)`, and BitRound
+    # leaves infinities alone by itself).
+    cdef Py_ssize_t i
+    cdef _round_t v, a
+    cdef bint keep
+    for i in range(n):
+        v = src[i]
+        a = v & magnitude
+        keep = (a == 0) | ((a & exponent) == exponent) | (has_fill & (v == fill))
+        dst[i] = v if keep else <_round_t> ((v + half) & shave)
+
+
+def bitround_encode(values, int zero_bits, fill_bits=None):
+    """BitRound ``values`` (a C-contiguous uint16/32/64 view of float16/32/64
+    samples in native byte order) dropping ``zero_bits`` mantissa bits, and
+    return the result as bytes.
+
+    The same arithmetic as ``_quantize_codec._bitround``, in one nogil
+    pass written straight into the output. ``fill_bits`` is the bit
+    pattern of the fill value to leave alone, or None.
+    """
+    cdef Py_ssize_t n = values.shape[0]
+    cdef int itemsize = values.dtype.itemsize
+    cdef bytes out = PyBytes_FromStringAndSize(NULL, n * itemsize)
+    cdef void* d = <void*> PyBytes_AsString(out)
+    cdef const uint16_t[::1] v16
+    cdef const uint32_t[::1] v32
+    cdef const uint64_t[::1] v64
+    cdef bint has_fill = fill_bits is not None
+    cdef uint64_t fill = 0 if fill_bits is None else <uint64_t> fill_bits
+    cdef uint64_t one = 1
+    cdef uint64_t ones = ~(<uint64_t> 0)
+    cdef uint64_t half = (one << zero_bits) >> 1
+    cdef uint64_t shave = ones << zero_bits
+    if not 0 <= zero_bits < 8 * itemsize:
+        raise ValueError(f"bitround: zero_bits={zero_bits} out of range")
+    if n == 0:
+        return out
+    if itemsize == 2:
+        v16 = values
+        with nogil:
+            _bitround_kernel(&v16[0], <uint16_t*> d, n, <uint16_t> shave,
+                             <uint16_t> half, <uint16_t> 0x7FFF,
+                             <uint16_t> 0x7C00, <uint16_t> fill, has_fill)
+    elif itemsize == 4:
+        v32 = values
+        with nogil:
+            _bitround_kernel(&v32[0], <uint32_t*> d, n, <uint32_t> shave,
+                             <uint32_t> half, <uint32_t> 0x7FFFFFFF,
+                             <uint32_t> 0x7F800000, <uint32_t> fill, has_fill)
+    elif itemsize == 8:
+        v64 = values
+        with nogil:
+            _bitround_kernel(&v64[0], <uint64_t*> d, n, shave, half,
+                             ones >> 1, <uint64_t> 0x7FF << 52, fill,
+                             has_fill)
+    else:
+        raise ValueError(f"bitround: unsupported item size {itemsize}")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Delta / XOR encode straight into the output bytes.
+# ---------------------------------------------------------------------------
+
+ctypedef fused _udiff_t:
+    uint8_t
+    uint16_t
+    uint32_t
+    uint64_t
+
+
+@cython.boundscheck(False)
+@cython.wraparound(False)
+cdef void _diff_rows(const _udiff_t* src, _udiff_t* dst, Py_ssize_t rows,
+                     Py_ssize_t n, Py_ssize_t dist,
+                     bint use_xor) noexcept nogil:
+    # Unsigned operands, so the difference wraps like the format's
+    # modular arithmetic for every width and signedness; one loop per
+    # operation so each vectorizes on its own.
+    cdef Py_ssize_t r, i, head = dist if dist < n else n
+    cdef const _udiff_t* s
+    cdef _udiff_t* d
+    for r in range(rows):
+        s = src + r * n
+        d = dst + r * n
+        for i in range(head):
+            d[i] = s[i]
+        if use_xor:
+            for i in range(head, n):
+                d[i] = s[i] ^ s[i - dist]
+        else:
+            for i in range(head, n):
+                d[i] = <_udiff_t> (s[i] - s[i - dist])
+
+
+def predict_encode(values, Py_ssize_t dist=1, bint use_xor=False):
+    """Delta (or XOR) encode along the last axis of ``values``, a 2-D
+    C-contiguous array of uint8/16/32/64 bit patterns in native byte
+    order, and return the result as bytes.
+
+    The same values ``_predictor_codec._predict`` computes, without the
+    intermediate array and its copy into bytes, which made encode take
+    1.5x imagecodecs' time on 32 MB of uint16.
+    """
+    cdef Py_ssize_t rows = values.shape[0]
+    cdef Py_ssize_t n = values.shape[1]
+    cdef int itemsize = values.dtype.itemsize
+    cdef bytes out = PyBytes_FromStringAndSize(NULL, rows * n * itemsize)
+    cdef void* d = <void*> PyBytes_AsString(out)
+    cdef const uint8_t[:, ::1] v8
+    cdef const uint16_t[:, ::1] v16
+    cdef const uint32_t[:, ::1] v32
+    cdef const uint64_t[:, ::1] v64
+    if dist < 1:
+        raise ValueError(f"dist must be >= 1, got {dist}")
+    if rows == 0 or n == 0:
+        return out
+    if itemsize == 1:
+        v8 = values
+        with nogil:
+            _diff_rows(&v8[0, 0], <uint8_t*> d, rows, n, dist, use_xor)
+    elif itemsize == 2:
+        v16 = values
+        with nogil:
+            _diff_rows(&v16[0, 0], <uint16_t*> d, rows, n, dist, use_xor)
+    elif itemsize == 4:
+        v32 = values
+        with nogil:
+            _diff_rows(&v32[0, 0], <uint32_t*> d, rows, n, dist, use_xor)
+    elif itemsize == 8:
+        v64 = values
+        with nogil:
+            _diff_rows(&v64[0, 0], <uint64_t*> d, rows, n, dist, use_xor)
+    else:
+        raise ValueError(f"predict_encode: unsupported item size {itemsize}")
+    return out

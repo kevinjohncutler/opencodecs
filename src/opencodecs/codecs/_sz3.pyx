@@ -258,7 +258,7 @@ def decode_framed(data, *, out=None) -> 'np.ndarray':
     version, _, num = stream_info(memoryview(data)[_HEADER_LEN:]
                                   if isinstance(data, (bytes, bytearray, memoryview))
                                   else bytes(data)[_HEADER_LEN:])
-    if (version >> 8) != (library_data_version() >> 8):
+    if not readable_version(version):
         raise Sz3Error("sz3: stream data version differs from this SZ3 build's")
     if num != int(np.prod(shape, dtype=np.uint64)):
         raise Sz3Error(
@@ -308,6 +308,23 @@ def decode_framed(data, *, out=None) -> 'np.ndarray':
 
 
 _library_version = None
+
+# The oldest stream data version SZ3 3.4 reads (SZ3_DATA_VER_OLDEST in
+# its version.hpp). Earlier releases read only their own version.
+_OLDEST_FROM_340 = 0x03030200
+
+
+def readable_version(version) -> bool:
+    """Whether the linked SZ3 decodes a stream of this data version.
+
+    SZ3 3.4.0 reads data versions 3.3.2 through its own; earlier
+    releases only their own, and threw (ending the process) on any
+    other, which is why this is checked before SZ3 sees a stream.
+    """
+    lib = library_data_version()
+    if lib >= 0x03040000:
+        return _OLDEST_FROM_340 <= version <= lib
+    return (version >> 8) == (lib >> 8)
 
 
 def library_data_version():
@@ -363,8 +380,8 @@ def stream_info(data):
 
 # SZ3 data versions whose payload layout ``check_payload`` knows. The
 # layout below is SZ3 3.3.2's (api/impl/SZAlgo*.hpp, the generic
-# compressor, LinearQuantizer, HuffmanEncoder, Lossless_zstd); every
-# opencodecs build links that release (bench/build_codec_libs.sh).
+# compressor, LinearQuantizer, HuffmanEncoder, Lossless_zstd). SZ3 3.4.0
+# lays out its INTERP payload differently, so its streams pass unchecked.
 _LAYOUT_VERSIONS = frozenset({0x03030200})
 _ALGO_LORENZO_REG, _ALGO_INTERP, _ALGO_NOPRED, _ALGO_LOSSLESS = 0, 2, 3, 4
 _ALGO_NAMES = {0: "LORENZO_REG", 1: "INTERP_LORENZO", 2: "INTERP",
@@ -637,10 +654,18 @@ def decode_raw(data, *, dtype, shape=None, out=None) -> 'np.ndarray':
         raise ValueError(f"sz3 decode: dtype must be float32 or float64, got {dt}")
     dtype_enum = _DTYPE_TO_SZ[dt]
     version, dims, num = stream_info(data)
-    if (version >> 8) != (library_data_version() >> 8):
+    if not readable_version(version):
         raise Sz3Error(
             f"sz3: stream data version {version >> 24}.{(version >> 16) & 255}."
-            f"{(version >> 8) & 255} differs from this SZ3 build's")
+            f"{(version >> 8) & 255} is not one this SZ3 build reads")
+    if (version < 0x03040000 <= library_data_version()
+            and stream_config(data)['algo'] == _ALGO_NOPRED):
+        # SZ3 3.4 reads 3.3.2 streams except those of ALGO_NOPRED ("use
+        # SZ3 v3.3.2 to decompress it"); say so here rather than relay the
+        # NULL its C API returns.
+        raise Sz3Error(
+            "sz3: SZ3 3.4 does not read ALGO_NOPRED streams written by "
+            "SZ3 3.3; decode this one with SZ3 3.3.2")
     check_payload(data, dt)
     if shape is None:
         shape = dims

@@ -39,3 +39,12 @@ cdef extern from "snappy-c.h" nogil:
     snappy_status snappy_validate_compressed_buffer(
         const char* compressed, size_t compressed_length,
     )
+
+
+cdef extern from "snappy_level.h" nogil:
+    int OC_SNAPPY_MIN_LEVEL
+    int OC_SNAPPY_MAX_LEVEL
+    snappy_status oc_snappy_compress_level(
+        const char* input, size_t input_length, int level,
+        char* compressed, size_t* compressed_length,
+    )

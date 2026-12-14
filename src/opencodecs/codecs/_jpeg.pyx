@@ -226,10 +226,9 @@ def encode(data, level=None, *,
 
     ``bitspersample`` is the stored precision: 8 (uint8) or 12 (uint16)
     for lossy JPEG, 2-8 (uint8) or 9-16 (uint16) for lossless JPEG. The
-    default is 8 for uint8 and 12 for uint16, except that lossless
-    uint16 data with values above 4095 is stored at 16 bits, so a
-    lossless encode never loses data. Values that do not fit the
-    precision raise.
+    default is 8 for uint8, 12 for lossy uint16 and 16 for lossless
+    uint16, as in imagecodecs 2026.10.10 and later. Values that do not
+    fit the precision raise.
 
     ``validate`` is accepted for compatibility, as it is by
     ``imagecodecs.jpeg8_encode``, where it has no effect either.
@@ -338,12 +337,12 @@ def encode(data, level=None, *,
                 f"fit {arr.dtype} (uint8 holds 2-8 bits, uint16 9-16)")
     elif arr.dtype == np.uint8:
         bps = 8
+    elif is_lossless:
+        # imagecodecs 2026.10.10 changed its lossless uint16 default from
+        # 12 to 16 bits; no standard prefers either, so we follow it.
+        bps = 16
     else:
         bps = 12
-        if is_lossless and arr.size:
-            vmax = int(arr.max())
-            if vmax > 4095:
-                bps = 16
     if not is_lossless and bps != 8 and bps != 12:
         raise ValueError(
             f"JPEG encode: lossy JPEG stores 8 or 12 bits per sample, "

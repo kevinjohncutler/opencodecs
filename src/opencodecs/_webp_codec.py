@@ -110,25 +110,30 @@ class WebpCodec(Codec):
         return _webp_check_signature(head)
 
     def encode(self, data: Any, *, dest=None, level: int | None = None,
-               lossless: bool | None = True,
+               lossless: bool | None = None,
                numthreads: int | None = None,
                method: int | None = None,
+               delay: Any = None,
                out: Any = None,
                **opts) -> bytes | None:
-        """Encode a uint8 image as WebP.
+        """Encode a uint8 image, or a ``(frames, H, W, C)`` animation, as WebP.
 
-        ``lossless=True`` by default to match ``imagecodecs.webp_encode``
-        (see docs/codec_api_conventions.md "Default settings:
-        Pareto-better than the reference, no cheating"). Lossless output
-        is exact, including RGB values under fully transparent pixels.
+        An animation's ``delay`` is the frame duration in milliseconds,
+        default 100, one value or one per frame; imagecodecs takes the
+        one value. It is ignored for a single image, as there.
+
+        Lossless by default, lossy when ``level`` is given and
+        non-negative, as ``imagecodecs.webp_encode`` decides since
+        2026.11.11; ``lossless=True`` or ``False`` overrides that.
+        Lossless output is exact, including RGB values under fully
+        transparent pixels.
         ``level`` is libwebp's ``WebPConfig.quality``: the quality factor
         when lossy, the compression effort (0 fastest, 100 smallest) when
         lossless; default 75. ``method`` is libwebp's 0-6 speed/size
         tradeoff (default 4), clamped to that range as in imagecodecs.
         For an RGB or RGBA array the bytes equal
         ``imagecodecs.webp_encode``'s for the same arguments when both
-        link the same libwebp release. Callers who want a small lossy blob should
-        pass ``lossless=False, level=N``. ``out``, imagecodecs' output
+        link the same libwebp release. ``out``, imagecodecs' output
         buffer, may be ``None``; anything else raises ``TypeError``, since
         the encoded bytes are returned or written to ``dest``. Unknown
         options raise ``TypeError`` rather than being dropped.
@@ -142,6 +147,7 @@ class WebpCodec(Codec):
         encoded = _webp_encode(
             data, level=level, lossless=lossless,
             numthreads=native_workers(numthreads), method=method,
+            delay=delay,
         )
         return _write_dest(encoded, dest)
 

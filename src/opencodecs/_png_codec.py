@@ -33,6 +33,53 @@ def _no_encode_out(name, out):
             f"returned, or written to dest=")
 
 
+# ITU-T H.273 code points, by imagecodecs' PNG.COLOR_PRIMARIES and
+# PNG.TRANSFER_CHARACTERISTICS names.
+_CICP_PRIMARIES = {
+    "BT709": 1, "UNSPECIFIED": 2, "BT470M": 4, "BT470BG": 5, "BT601": 6,
+    "SMPTE240": 7, "GENERIC_FILM": 8, "BT2020": 9, "XYZ": 10, "SMPTE431": 11,
+    "SMPTE432": 12, "EBU3213": 22, "SRGB": 1, "DISPLAY_P3": 12, "P3": 12,
+}
+_CICP_TRANSFER = {
+    "BT709": 1, "UNSPECIFIED": 2, "BT470M": 4, "BT470BG": 5, "BT601": 6,
+    "SMPTE240": 7, "LINEAR": 8, "LOG100": 9, "LOG100_SQRT10": 10,
+    "IEC61966": 11, "BT1361": 12, "SRGB": 13, "BT2020_10BIT": 14,
+    "BT2020_12BIT": 15, "PQ": 16, "SMPTE428": 17, "HLG": 18,
+}
+
+
+def _cicp_code(value, names, what):
+    if value is None:
+        return 2
+    if isinstance(value, str):
+        key = value.upper().replace("-", "_")
+        if key not in names:
+            raise ValueError(f"png encode: unknown {what} {value!r}")
+        return names[key]
+    code = int(value)
+    if not 0 <= code <= 255:
+        raise ValueError(f"png encode: {what} {value!r} is not a code point")
+    return code
+
+
+def _with_cicp(png: bytes, primaries, transfer, matrix) -> bytes:
+    """Insert a cICP chunk after IHDR, as imagecodecs 2026.8.16 and later
+    write it (PNG Third Edition, 11.3.2.6): the primaries and transfer
+    code points, matrix 0 (RGB: PNG has no other) and full range. A
+    missing one of the two is 2, unspecified."""
+    import struct
+    import zlib
+    if matrix not in (None, 0):
+        raise ValueError(
+            f"png encode: matrix={matrix!r}; PNG stores RGB samples, so "
+            f"cICP's matrix coefficients must be 0")
+    body = b"cICP" + bytes((_cicp_code(primaries, _CICP_PRIMARIES, "primaries"),
+                            _cicp_code(transfer, _CICP_TRANSFER, "transfer"), 0, 1))
+    chunk = struct.pack(">I", 4) + body + struct.pack(">I", zlib.crc32(body))
+    ihdr_end = 8 + 4 + 4 + 13 + 4
+    return png[:ihdr_end] + chunk + png[ihdr_end:]
+
+
 class PngCodec(Codec):
     """Native PNG codec backed by libspng.
 
@@ -75,6 +122,9 @@ class PngCodec(Codec):
         iccprofile_name: str = "ICC profile",
         numthreads: int | None = None,
         out: Any = None,
+        primaries=None,
+        transfer=None,
+        matrix=None,
         **opts,
     ) -> bytes | None:
         """Encode an ndarray as PNG.
@@ -91,6 +141,12 @@ class PngCodec(Codec):
         chunk. The PNG renderer will use it as the document's
         canonical color space description. ``iccprofile_name`` is the
         free-text identifier (truncated to 79 ASCII chars).
+
+        ``primaries`` and ``transfer`` write a ``cICP`` chunk, the ITU-T
+        H.273 code points (or imagecodecs' ``PNG.COLOR_PRIMARIES`` /
+        ``PNG.TRANSFER_CHARACTERISTICS`` names, e.g. ``"bt2020"``,
+        ``"pq"``), as ``imagecodecs.png_encode`` does; ``matrix`` may only
+        be 0, since PNG samples are RGB.
 
         uint16 input of either byte order is stored by value.
         ``numthreads``, which the package's other encoders take and
@@ -114,6 +170,8 @@ class PngCodec(Codec):
             iccprofile_name=iccprofile_name,
             **options,
         )
+        if primaries is not None or transfer is not None or matrix is not None:
+            encoded = _with_cicp(bytes(encoded), primaries, transfer, matrix)
         return _write_dest(encoded, dest)
 
     def decode(self, src: Any, *, out=None,

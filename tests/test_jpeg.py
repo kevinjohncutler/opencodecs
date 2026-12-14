@@ -25,10 +25,14 @@ pytestmark = skip_if_old_imagecodecs
 
 J = pytest.importorskip("opencodecs.codecs._jpeg")
 ic = pytest.importorskip("imagecodecs")
-if not getattr(getattr(ic, "JPEG8", None), "available", False):
-    pytest.skip("imagecodecs has no jpeg8", allow_module_level=True)
+# imagecodecs 2026.11.11 renamed its JPEG8 codec JPEG (JPEG8 is a
+# deprecated alias).
+_IC_JPEG = getattr(ic, "JPEG", None) or getattr(ic, "JPEG8", None)
+if not getattr(_IC_JPEG, "available", False):
+    pytest.skip("imagecodecs has no jpeg codec", allow_module_level=True)
 
-ALL_PRECISIONS = bool(getattr(ic.JPEG8, "all_precisions", False))
+ALL_PRECISIONS = bool(getattr(_IC_JPEG, "all_precisions", False)
+                      or getattr(getattr(ic, "JPEG8", None), "all_precisions", False))
 
 
 def _we_have_all_precisions() -> bool:
@@ -83,7 +87,7 @@ def test_codec_encode_honors_subsampling(ss):
     assert (marker, precision) == (0xC0, 8)
     assert comps[0][1:] == _LUMA[ss]
     assert [c[1:] for c in comps[1:]] == [(1, 1), (1, 1)]
-    assert enc == ic.jpeg8_encode(rgb, level=90, subsampling=ss)
+    assert enc == ic.jpeg_encode(rgb, level=90, subsampling=ss)
     # The tuple spelling imagecodecs accepts.
     assert codec.encode(rgb, level=90, subsampling=_LUMA[ss]) == enc
     # The top-level path goes through the same adapter.
@@ -94,19 +98,19 @@ def test_codec_encode_honors_lossless():
     rgb = _rgb()
     enc = oc.get_codec("jpeg").encode(rgb, lossless=True)
     assert _sof(enc)[0] == 0xC3          # SOF3: lossless, Huffman
-    np.testing.assert_array_equal(ic.jpeg8_decode(enc), rgb)
-    assert enc == ic.jpeg8_encode(rgb, lossless=True)
+    np.testing.assert_array_equal(ic.jpeg_decode(enc), rgb)
+    assert enc == ic.jpeg_encode(rgb, lossless=True)
 
 
 def test_codec_encode_honors_colorspace_options():
     rgb = _rgb()
     codec = oc.get_codec("jpeg")
     assert codec.encode(rgb, outcolorspace="rgb") == \
-        ic.jpeg8_encode(rgb, outcolorspace="rgb")
+        ic.jpeg_encode(rgb, outcolorspace="rgb")
     assert codec.encode(rgb, outcolorspace="gray") == \
-        ic.jpeg8_encode(rgb, outcolorspace="gray")
+        ic.jpeg_encode(rgb, outcolorspace="gray")
     assert codec.encode(rgb, optimize=True) == \
-        ic.jpeg8_encode(rgb, optimize=True)
+        ic.jpeg_encode(rgb, optimize=True)
 
 
 @pytest.mark.parametrize("name", ["jpeg", "mozjpeg"])
@@ -118,7 +122,7 @@ def test_codec_rejects_unknown_options(name):
     with pytest.raises(TypeError):
         codec.encode(rgb, bogus_kw=1)
     with pytest.raises(TypeError):
-        codec.decode(ic.jpeg8_encode(rgb), bogus_kw=1)
+        codec.decode(ic.jpeg_encode(rgb), bogus_kw=1)
 
 
 # ---------------------------------------------------------------------------
@@ -174,7 +178,7 @@ def test_encode_rejects_non_image_dtype_and_shape():
     # A list of Python ints is a signed integer array: rejected, as
     # imagecodecs rejects it, not cast to uint8 as 0.4.0 did.
     with pytest.raises(Exception):
-        ic.jpeg8_encode([[1, 2], [3, 4]])
+        ic.jpeg_encode([[1, 2], [3, 4]])
     with pytest.raises(J.JpegError, match="dtype"):
         J.encode([[1, 2], [3, 4]])
     with pytest.raises(J.JpegError, match="dtype"):
@@ -194,8 +198,8 @@ def test_lossless_limits_are_turbojpegs(kwargs):
     # unsubsampled RGB frame as with no options. The error names the
     # TurboJPEG limit rather than the format.
     rgb = _rgb()
-    ref = ic.jpeg8_encode(rgb, lossless=True, **kwargs)
-    assert ref == ic.jpeg8_encode(rgb, lossless=True)
+    ref = ic.jpeg_encode(rgb, lossless=True, **kwargs)
+    assert ref == ic.jpeg_encode(rgb, lossless=True)
     assert [c[1:] for c in _sof(ref)[2]] == [(1, 1)] * 3
     with pytest.raises(ValueError, match="TurboJPEG's lossless mode"):
         J.encode(rgb, lossless=True, **kwargs)
@@ -217,13 +221,13 @@ def test_lossless_optimize_true_is_what_turbojpeg_writes():
     flat = np.full((37, 53, 3), 7, np.uint8)
     for px in (rgb, flat):
         ours = J.encode(px, lossless=True, optimize=True)
-        assert ours == ic.jpeg8_encode(px, lossless=True, optimize=True)
+        assert ours == ic.jpeg_encode(px, lossless=True, optimize=True)
         assert ours == J.encode(px, lossless=True)
     assert dht_bits(J.encode(rgb, lossless=True)) != \
         dht_bits(J.encode(flat, lossless=True))
     u16 = _rng(2).integers(0, 65536, (9, 11), dtype=np.uint16)
     enc = J.encode(u16, lossless=True, optimize=True)
-    np.testing.assert_array_equal(ic.jpeg8_decode(enc), u16)
+    np.testing.assert_array_equal(ic.jpeg_decode(enc), u16)
 
 
 @pytest.mark.parametrize("ss", [None, "444", "422", "420"])
@@ -236,25 +240,25 @@ def test_ycbcr_input_is_stored_unconverted(ss):
     ycc = _rgb((48, 64, 3), seed=11)
     kw = {} if ss is None else {"subsampling": ss}
     ours = J.encode(ycc, level=100, colorspace="ycbcr", **kw)
-    theirs = ic.jpeg8_encode(ycc, level=100, colorspace="ycbcr",
+    theirs = ic.jpeg_encode(ycc, level=100, colorspace="ycbcr",
                              outcolorspace="ycbcr", **kw)
     luma = _LUMA[ss or "420"]
     assert [c[1:] for c in _sof(ours)[2]] == [luma, (1, 1), (1, 1)]
     assert [c[1:] for c in _sof(ours)[2]] == \
         [c[1:] for c in _sof(theirs)[2]]
-    np.testing.assert_array_equal(ic.jpeg8_decode(ours),
-                                  ic.jpeg8_decode(theirs))
+    np.testing.assert_array_equal(ic.jpeg_decode(ours),
+                                  ic.jpeg_decode(theirs))
     np.testing.assert_array_equal(
-        ic.jpeg8_decode(ours, outcolorspace="ycbcr"),
-        ic.jpeg8_decode(theirs, outcolorspace="ycbcr"))
-    np.testing.assert_array_equal(J.decode(ours), ic.jpeg8_decode(ours))
+        ic.jpeg_decode(ours, outcolorspace="ycbcr"),
+        ic.jpeg_decode(theirs, outcolorspace="ycbcr"))
+    np.testing.assert_array_equal(J.decode(ours), ic.jpeg_decode(ours))
     if ss == "444":
-        stored = ic.jpeg8_decode(ours, outcolorspace="ycbcr")
+        stored = ic.jpeg_decode(ours, outcolorspace="ycbcr")
         assert np.abs(stored.astype(int) - ycc).max() <= 1
     # Lossless: the stored samples are the input, exactly.
     ll = J.encode(ycc, colorspace="ycbcr", lossless=True)
     np.testing.assert_array_equal(
-        ic.jpeg8_decode(ll, outcolorspace="ycbcr"), ycc)
+        ic.jpeg_decode(ll, outcolorspace="ycbcr"), ycc)
 
 
 def _markers(stream: bytes):
@@ -308,7 +312,7 @@ def test_ycbcr_input_is_labeled_ycbcr_for_every_decoder(kind):
     else:
         ycc, kw = _rgb((48, 64, 3), seed=16), {"lossless": True}
     ours = J.encode(ycc, colorspace="ycbcr", **kw)
-    theirs = ic.jpeg8_encode(ycc, colorspace="ycbcr", **kw)
+    theirs = ic.jpeg_encode(ycc, colorspace="ycbcr", **kw)
     assert [c[0] for c in _sof(ours)[2]] == [1, 2, 3]
     assert [c[0] for c in _sof(ours)[2]] == [c[0] for c in _sof(theirs)[2]]
     ours_m, theirs_m = _markers(ours), _markers(theirs)
@@ -322,16 +326,16 @@ def test_ycbcr_input_is_labeled_ycbcr_for_every_decoder(kind):
         assert _inferred_colorspace(theirs, decoder) == "ycbcr"
     # The check above tells the two decoders apart: an RGB JPEG from
     # imagecodecs reads as RGB in both.
-    rgb_stream = ic.jpeg8_encode(_rgb(), outcolorspace="rgb")
+    rgb_stream = ic.jpeg_encode(_rgb(), outcolorspace="rgb")
     assert _inferred_colorspace(rgb_stream, "ijg") == "rgb"
     assert _inferred_colorspace(rgb_stream, "turbo") == "rgb"
     if kind == "lossless":
         np.testing.assert_array_equal(
-            ic.jpeg8_decode(ours, outcolorspace="ycbcr"), ycc)
+            ic.jpeg_decode(ours, outcolorspace="ycbcr"), ycc)
     else:
-        np.testing.assert_array_equal(ic.jpeg8_decode(ours),
-                                      ic.jpeg8_decode(theirs))
-        np.testing.assert_array_equal(J.decode(ours), ic.jpeg8_decode(ours))
+        np.testing.assert_array_equal(ic.jpeg_decode(ours),
+                                      ic.jpeg_decode(theirs))
+        np.testing.assert_array_equal(J.decode(ours), ic.jpeg_decode(ours))
 
 
 def test_label_ycbcr_walks_every_scan():
@@ -348,8 +352,8 @@ def test_label_ycbcr_walks_every_scan():
     labeled = label_ycbcr(stream)
     if _markers(stream)[0][1] == _markers(labeled)[0][1]:
         assert labeled == stream
-    np.testing.assert_array_equal(ic.jpeg8_decode(labeled),
-                                  ic.jpeg8_decode(stream))
+    np.testing.assert_array_equal(ic.jpeg_decode(labeled),
+                                  ic.jpeg_decode(stream))
     with pytest.raises(ValueError, match="three-component"):
         label_ycbcr(J.encode(_rgb()[..., 0]))
 
@@ -375,38 +379,25 @@ def test_encode_packed_orders_read_color_in_order_named(name):
     px = _rgb((37, 53, n), seed=5)
     rgb = np.ascontiguousarray(px[..., _RGB_AT[name]])
     enc = J.encode(px, colorspace=name)
-    assert enc == ic.jpeg8_encode(rgb)
+    assert enc == ic.jpeg_encode(rgb)
     assert len(_sof(enc)[2]) == 3
-    # imagecodecs does not name these orders. Given the J_COLOR_SPACE
-    # integer it raises; given the name it reads an unknown colorspace
-    # and stores every sample unconverted as its own component, so it
-    # keeps a fourth sample that jpeg does not store.
-    with pytest.raises(Exception):
-        ic.jpeg8_encode(px, colorspace=_PACKED[name])
-    theirs = ic.jpeg8_encode(px, colorspace=name, level=100,
-                             subsampling="444")
-    assert len(_sof(theirs)[2]) == n
-    if n == 4:
-        assert np.abs(ic.jpeg8_decode(theirs).astype(int) - px).max() <= 1
+    # imagecodecs 2026.11.11 reads these orders the same way, by name and
+    # by J_COLOR_SPACE integer (before, it refused the integer and stored
+    # every sample of a name as its own component).
+    assert ic.jpeg_encode(px, colorspace=name) == enc
+    assert ic.jpeg_encode(px, colorspace=_PACKED[name]) == enc
 
 
 @pytest.mark.parametrize("name", sorted(_ALPHA))
 def test_encode_alpha_orders_raise(name):
-    # A JPEG has no alpha channel. imagecodecs raises for "rgba" and for
-    # every J_COLOR_SPACE integer with alpha, and for the other names
-    # keeps the fourth sample as a fourth component, which decodes back.
-    # TurboJPEG would read these orders as RGB and drop the alpha, so
-    # jpeg, mozjpeg and write() raise rather than lose it.
+    # A JPEG has no alpha channel. imagecodecs 2026.11.11 reads these
+    # orders as TurboJPEG does, as RGB with the alpha dropped, and writes
+    # three components. jpeg, mozjpeg and write() raise rather than lose
+    # the alpha without saying so; naming the fourth sample padding
+    # ("rgbx" for "rgba") drops it on purpose.
     px = _rgb((37, 53, 4), seed=5)
-    with pytest.raises(Exception):
-        ic.jpeg8_encode(px, colorspace=_ALPHA[name])
-    if name == "rgba":
-        with pytest.raises(Exception):
-            ic.jpeg8_encode(px, colorspace=name)
-    else:
-        theirs = ic.jpeg8_encode(px, colorspace=name, level=100,
-                                 subsampling="444")
-        assert len(_sof(theirs)[2]) == 4
+    for cs in (name, _ALPHA[name]):
+        assert len(_sof(ic.jpeg_encode(px, colorspace=cs))[2]) == 3
     for cs in (name, _ALPHA[name]):
         with pytest.raises(ValueError, match="no alpha"):
             J.encode(px, colorspace=cs)
@@ -423,17 +414,14 @@ def test_encode_alpha_orders_raise(name):
 @pytest.mark.parametrize("name", sorted(_PACKED))
 def test_decode_packed_orders_follow_libjpeg(name):
     # outcolorspace="bgr" and the other packed orders return libjpeg-
-    # turbo's JCS_EXT_* layouts, which is what imagecodecs returns for
-    # the J_COLOR_SPACE integers. imagecodecs reads the names themselves
-    # as unknown and returns RGB, so there the two libraries differ.
-    ref = ic.jpeg8_encode(_rgb((37, 53, 3), seed=6))
-    theirs = ic.jpeg8_decode(ref, outcolorspace=_PACKED[name])
+    # turbo's JCS_EXT_* layouts, as imagecodecs does for the names (since
+    # 2026.11.11) and for the J_COLOR_SPACE integers.
+    ref = ic.jpeg_encode(_rgb((37, 53, 3), seed=6))
     ours = J.decode(ref, outcolorspace=name)
-    np.testing.assert_array_equal(ours, theirs)
-    np.testing.assert_array_equal(ours[..., _RGB_AT[name]],
-                                  ic.jpeg8_decode(ref))
-    np.testing.assert_array_equal(ic.jpeg8_decode(ref, outcolorspace=name),
-                                  ic.jpeg8_decode(ref))
+    np.testing.assert_array_equal(
+        ours, ic.jpeg_decode(ref, outcolorspace=_PACKED[name]))
+    np.testing.assert_array_equal(ours, ic.jpeg_decode(ref, outcolorspace=name))
+    np.testing.assert_array_equal(ours[..., _RGB_AT[name]], ic.jpeg_decode(ref))
 
 
 # ---------------------------------------------------------------------------
@@ -445,16 +433,16 @@ def test_12bit_dct_matches_imagecodecs():
     u12 = _rng(1).integers(0, 4096, (9, 11), dtype=np.uint16)
     enc = J.encode(u12)
     assert _sof(enc)[:2] == (0xC1, 12)    # extended DCT, P=12
-    assert enc == ic.jpeg8_encode(u12)
-    ref = ic.jpeg8_encode(u12, bitspersample=12)
+    assert enc == ic.jpeg_encode(u12)
+    ref = ic.jpeg_encode(u12, bitspersample=12)
     out = J.decode(ref)
     assert out.dtype == np.uint16 and out.shape == (9, 11)
-    np.testing.assert_array_equal(out, ic.jpeg8_decode(ref))
+    np.testing.assert_array_equal(out, ic.jpeg_decode(ref))
 
     rgb12 = _rng(2).integers(0, 4096, (10, 13, 3), dtype=np.uint16)
-    ref = ic.jpeg8_encode(rgb12)
+    ref = ic.jpeg_encode(rgb12)
     assert J.encode(rgb12) == ref
-    np.testing.assert_array_equal(J.decode(ref), ic.jpeg8_decode(ref))
+    np.testing.assert_array_equal(J.decode(ref), ic.jpeg_decode(ref))
     # DCT-domain scaling works at 12 bits too.
     assert J.decode(ref, scale=2).shape == (5, 7, 3)
 
@@ -466,7 +454,7 @@ def test_lossless_precisions_match_imagecodecs(bps):
         pytest.skip("libjpeg-turbo before 3.1 lacks 2-16 bit lossless")
     dtype = np.uint8 if bps <= 8 else np.uint16
     a = _rng(bps).integers(0, 1 << bps, (9, 11), dtype=dtype)
-    ref = ic.jpeg8_encode(a, lossless=True, bitspersample=bps)
+    ref = ic.jpeg_encode(a, lossless=True, bitspersample=bps)
     assert _sof(ref)[:2] == (0xC3, bps)
     out = J.decode(ref)
     assert out.dtype == dtype
@@ -479,21 +467,20 @@ def test_lossless_precisions_match_imagecodecs(bps):
 def test_lossless_predictors_match_imagecodecs(predictor):
     rgb = _rgb()
     enc = J.encode(rgb, lossless=True, predictor=predictor)
-    assert enc == ic.jpeg8_encode(rgb, lossless=True, predictor=predictor)
-    np.testing.assert_array_equal(ic.jpeg8_decode(enc), rgb)
+    assert enc == ic.jpeg_encode(rgb, lossless=True, predictor=predictor)
+    np.testing.assert_array_equal(ic.jpeg_decode(enc), rgb)
 
 
 def test_lossless_uint16_default_keeps_data():
-    # Data that fits 12 bits gets imagecodecs' default precision, 12.
+    # imagecodecs' default lossless uint16 precision, 16 since 2026.10.10.
     small = _rng(3).integers(0, 4096, (9, 11), dtype=np.uint16)
     enc = J.encode(small, lossless=True)
-    assert _sof(enc)[:2] == (0xC3, 12)
-    assert enc == ic.jpeg8_encode(small, lossless=True)
-    # Wider data is stored at 16 bits rather than declared 12-bit.
+    assert _sof(enc)[:2] == (0xC3, 16)
+    assert enc == ic.jpeg_encode(small, lossless=True)
     wide = _rng(4).integers(0, 65536, (9, 11), dtype=np.uint16)
     enc = J.encode(wide, lossless=True)
     assert _sof(enc)[:2] == (0xC3, 16)
-    np.testing.assert_array_equal(ic.jpeg8_decode(enc), wide)
+    np.testing.assert_array_equal(ic.jpeg_decode(enc), wide)
     np.testing.assert_array_equal(J.decode(enc), wide)
 
 
@@ -510,38 +497,37 @@ def test_lossless_decode_cannot_be_scaled():
 
 def test_cmyk_and_ycck_decode_match_imagecodecs():
     c4 = _rng(5).integers(0, 256, (37, 53, 4), dtype=np.uint8)
-    for ref in (ic.jpeg8_encode(c4, colorspace="cmyk", outcolorspace="cmyk"),
-                ic.jpeg8_encode(c4, colorspace="cmyk", outcolorspace="ycck"),
-                ic.jpeg8_encode(c4)):  # 4 components, no Adobe marker
+    for ref in (ic.jpeg_encode(c4, colorspace="cmyk", outcolorspace="cmyk"),
+                ic.jpeg_encode(c4, colorspace="cmyk", outcolorspace="ycck"),
+                ic.jpeg_encode(c4)):  # 4 components, no Adobe marker
         out = J.decode(ref)
         assert out.shape == (37, 53, 4) and out.dtype == np.uint8
-        np.testing.assert_array_equal(out, ic.jpeg8_decode(ref))
+        np.testing.assert_array_equal(out, ic.jpeg_decode(ref))
     c12 = _rng(6).integers(0, 4096, (8, 8, 4), dtype=np.uint16)
-    ref = ic.jpeg8_encode(c12)
-    np.testing.assert_array_equal(J.decode(ref), ic.jpeg8_decode(ref))
+    ref = ic.jpeg_encode(c12)
+    np.testing.assert_array_equal(J.decode(ref), ic.jpeg_decode(ref))
 
 
 def test_cmyk_encode_matches_imagecodecs():
     c4 = _rng(7).integers(0, 256, (37, 53, 4), dtype=np.uint8)
     cmyk = J.encode(c4)
-    # Same bytes as imagecodecs with both colorspaces named: Adobe APP14
-    # transform 0, components C, M, Y, K at 1x1. imagecodecs needs both;
-    # colorspace="cmyk" alone raises there.
-    assert cmyk == ic.jpeg8_encode(c4, colorspace="cmyk",
-                                   outcolorspace="cmyk")
-    with pytest.raises(Exception):
-        ic.jpeg8_encode(c4, colorspace="cmyk")
-    assert b"Adobe" not in ic.jpeg8_encode(c4)
-    assert [c[0] for c in _sof(ic.jpeg8_encode(c4))[2]] == [0, 1, 2, 3]
+    # Same bytes as imagecodecs with the colorspace named: Adobe APP14
+    # transform 0, components C, M, Y, K at 1x1. (Before 2026.11.11
+    # imagecodecs needed outcolorspace="cmyk" as well.)
+    assert cmyk == ic.jpeg_encode(c4, colorspace="cmyk",
+                                  outcolorspace="cmyk")
+    assert cmyk == ic.jpeg_encode(c4, colorspace="cmyk")
+    assert b"Adobe" not in ic.jpeg_encode(c4)
+    assert [c[0] for c in _sof(ic.jpeg_encode(c4))[2]] == [0, 1, 2, 3]
     assert [c[0] for c in _sof(cmyk)[2]] == [ord(x) for x in "CMYK"]
     # And the same pixels as imagecodecs' default (raw components).
-    np.testing.assert_array_equal(ic.jpeg8_decode(cmyk),
-                                  ic.jpeg8_decode(ic.jpeg8_encode(c4)))
+    np.testing.assert_array_equal(ic.jpeg_decode(cmyk),
+                                  ic.jpeg_decode(ic.jpeg_encode(c4)))
     ycck = J.encode(c4, outcolorspace="ycck")
-    assert ycck == ic.jpeg8_encode(c4, colorspace="cmyk",
+    assert ycck == ic.jpeg_encode(c4, colorspace="cmyk",
                                    outcolorspace="ycck")
     lossless = J.encode(c4, lossless=True)
-    np.testing.assert_array_equal(ic.jpeg8_decode(lossless), c4)
+    np.testing.assert_array_equal(ic.jpeg_decode(lossless), c4)
 
 
 @pytest.mark.parametrize("ss", ["444", "422", "420", "440", "411"])
@@ -556,12 +542,12 @@ def test_rgb_and_cmyk_subsampling_is_honored(ss):
     rgb = _rgb()
     enc = J.encode(rgb, outcolorspace="rgb", subsampling=ss)
     assert [c[1:] for c in _sof(enc)[2]] == [(h, v), (1, 1), (1, 1)]
-    np.testing.assert_array_equal(J.decode(enc), ic.jpeg8_decode(enc))
+    np.testing.assert_array_equal(J.decode(enc), ic.jpeg_decode(enc))
     c4 = _rng(7).integers(0, 256, (37, 53, 4), dtype=np.uint8)
     enc = J.encode(c4, subsampling=ss)
     assert [c[1:] for c in _sof(enc)[2]] == \
         [(h, v), (1, 1), (1, 1), (h, v)]
-    np.testing.assert_array_equal(J.decode(enc), ic.jpeg8_decode(enc))
+    np.testing.assert_array_equal(J.decode(enc), ic.jpeg_decode(enc))
 
 
 def test_rgb_and_cmyk_default_is_not_subsampled():
@@ -570,9 +556,9 @@ def test_rgb_and_cmyk_default_is_not_subsampled():
     assert [c[1:] for c in _sof(enc)[2]] == [(1, 1)] * 3
     # Unsubsampled, the bytes are imagecodecs' (which never subsamples
     # an RGB JPEG), with or without subsampling="444".
-    assert enc == ic.jpeg8_encode(rgb, outcolorspace="rgb")
+    assert enc == ic.jpeg_encode(rgb, outcolorspace="rgb")
     assert J.encode(rgb, outcolorspace="rgb", subsampling="444") == \
-        ic.jpeg8_encode(rgb, outcolorspace="rgb", subsampling="444")
+        ic.jpeg_encode(rgb, outcolorspace="rgb", subsampling="444")
 
 
 def test_validate_is_accepted_like_imagecodecs():
@@ -581,7 +567,7 @@ def test_validate_is_accepted_like_imagecodecs():
     for value in (True, False):
         assert J.encode(rgb, validate=value) == J.encode(rgb)
         assert oc.get_codec("jpeg").encode(rgb, validate=value) == \
-            ic.jpeg8_encode(rgb, validate=value)
+            ic.jpeg_encode(rgb, validate=value)
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +579,7 @@ def test_trailing_singleton_channel_is_grayscale():
     g = _rgb((32, 48, 1))
     enc = J.encode(g)
     assert enc == J.encode(g[:, :, 0])
-    assert enc == ic.jpeg8_encode(g)
+    assert enc == ic.jpeg_encode(g)
     assert oc.write(None, g, format="jpeg") == enc
     assert J.decode(enc).shape == (32, 48)
 
@@ -605,13 +591,13 @@ def test_trailing_singleton_channel_is_grayscale():
 
 @pytest.mark.parametrize("outcs", ["gray", "rgb", "rgba", "ycbcr", 2, 1])
 def test_decode_outcolorspace_matches_imagecodecs(outcs):
-    ref = ic.jpeg8_encode(_rgb())
+    ref = ic.jpeg_encode(_rgb())
     np.testing.assert_array_equal(J.decode(ref, outcolorspace=outcs),
-                                  ic.jpeg8_decode(ref, outcolorspace=outcs))
+                                  ic.jpeg_decode(ref, outcolorspace=outcs))
 
 
 def test_decode_outcolorspace_unavailable_raises():
-    ref = ic.jpeg8_encode(_rgb())
+    ref = ic.jpeg_encode(_rgb())
     with pytest.raises(NotImplementedError):
         J.decode(ref, outcolorspace="ycck")
     with pytest.raises(NotImplementedError):
@@ -629,10 +615,10 @@ def test_decode_outcolorspace_unavailable_raises():
 ])
 def test_decode_colorspace_on_jfif_stream_matches_imagecodecs(
         colorspace, outcolorspace):
-    ref = ic.jpeg8_encode(_rgb())
+    ref = ic.jpeg_encode(_rgb())
     np.testing.assert_array_equal(
         J.decode(ref, colorspace=colorspace, outcolorspace=outcolorspace),
-        ic.jpeg8_decode(ref, colorspace=colorspace,
+        ic.jpeg_decode(ref, colorspace=colorspace,
                         outcolorspace=outcolorspace))
 
 
@@ -641,10 +627,10 @@ def test_decode_colorspace_on_jfif_stream_matches_imagecodecs(
 ])
 def test_decode_colorspace_on_adobe_rgb_stream_matches_imagecodecs(
         colorspace, outcolorspace):
-    ref = ic.jpeg8_encode(_rgb(), outcolorspace="rgb")   # Adobe transform 0
+    ref = ic.jpeg_encode(_rgb(), outcolorspace="rgb")   # Adobe transform 0
     np.testing.assert_array_equal(
         J.decode(ref, colorspace=colorspace, outcolorspace=outcolorspace),
-        ic.jpeg8_decode(ref, colorspace=colorspace,
+        ic.jpeg_decode(ref, colorspace=colorspace,
                         outcolorspace=outcolorspace))
 
 
@@ -654,10 +640,10 @@ def test_decode_colorspace_on_adobe_rgb_stream_matches_imagecodecs(
 def test_decode_colorspace_on_ycck_stream_matches_imagecodecs(
         colorspace, outcolorspace):
     c4 = _rng(9).integers(0, 256, (16, 24, 4), dtype=np.uint8)
-    ref = ic.jpeg8_encode(c4, colorspace="cmyk", outcolorspace="ycck")
+    ref = ic.jpeg_encode(c4, colorspace="cmyk", outcolorspace="ycck")
     np.testing.assert_array_equal(
         J.decode(ref, colorspace=colorspace, outcolorspace=outcolorspace),
-        ic.jpeg8_decode(ref, colorspace=colorspace,
+        ic.jpeg_decode(ref, colorspace=colorspace,
                         outcolorspace=outcolorspace))
 
 
@@ -673,19 +659,19 @@ _PHOTOMETRIC_NAMES = ["CFA", "LINEAR_RAW", "CIELAB", "ICCLAB", "ITULAB",
 def test_decode_photometric_names_match_imagecodecs(name):
     M = pytest.importorskip("opencodecs.codecs._mozjpeg")
     gray = _rgb((37, 53))
-    streams = [ic.jpeg8_encode(_rgb()),
-               ic.jpeg8_encode(gray),
-               ic.jpeg8_encode(gray.astype(np.uint16) * 257,
+    streams = [ic.jpeg_encode(_rgb()),
+               ic.jpeg_encode(gray),
+               ic.jpeg_encode(gray.astype(np.uint16) * 257,
                                lossless=True, bitspersample=16)]
     for stream in streams:
         for kw in ("outcolorspace", "colorspace"):
-            ref = ic.jpeg8_decode(stream, **{kw: name})
+            ref = ic.jpeg_decode(stream, **{kw: name})
             np.testing.assert_array_equal(J.decode(stream, **{kw: name}), ref)
             np.testing.assert_array_equal(M.decode(stream, **{kw: name}), ref)
 
 
 def test_unknown_colorspace_names_still_raise():
-    stream = ic.jpeg8_encode(_rgb())
+    stream = ic.jpeg_encode(_rgb())
     for bad in ("rbg", "nonsense", 99):
         with pytest.raises(ValueError, match="unknown"):
             J.decode(stream, outcolorspace=bad)
@@ -696,7 +682,7 @@ def test_unknown_colorspace_names_still_raise():
 
 
 def test_decode_colorspace_impossible_raises():
-    ref = ic.jpeg8_encode(_rgb())
+    ref = ic.jpeg_encode(_rgb())
     with pytest.raises(NotImplementedError):
         J.decode(ref, colorspace="cmyk")       # 3 components
     with pytest.raises(NotImplementedError):
@@ -715,7 +701,7 @@ def test_decode_fast_upsampling_replicates_chroma():
     # Mid-range values keep the RGB outputs off the 0/255 clamp, which
     # would break the inverse conversion.
     rgb = _rng(10).integers(80, 176, (64, 64, 3), dtype=np.uint8)
-    ref = ic.jpeg8_encode(rgb, level=95, subsampling="420")
+    ref = ic.jpeg_encode(rgb, level=95, subsampling="420")
 
     def chroma_spread(img):
         f = img.astype(np.float64)
@@ -727,7 +713,7 @@ def test_decode_fast_upsampling_replicates_chroma():
     fast = J.decode(ref, fancyupsampling=False)
     smooth = J.decode(ref)
     np.testing.assert_array_equal(smooth, J.decode(ref, fancyupsampling=True))
-    np.testing.assert_array_equal(smooth, ic.jpeg8_decode(ref))
+    np.testing.assert_array_equal(smooth, ic.jpeg_decode(ref))
     assert chroma_spread(fast) <= 1.5
     assert chroma_spread(smooth) > 5.0
 
@@ -747,14 +733,14 @@ def _split_tables(full: bytes):
 
 
 def test_decode_tables_and_header():
-    full = ic.jpeg8_encode(_rgb())
+    full = ic.jpeg_encode(_rgb())
     tables, abbreviated, sos = _split_tables(full)
     with pytest.raises(J.JpegError):
         J.decode(abbreviated)            # no quantization tables
-    expect = ic.jpeg8_decode(full)
+    expect = ic.jpeg_decode(full)
     np.testing.assert_array_equal(J.decode(abbreviated, tables=tables), expect)
     np.testing.assert_array_equal(
-        ic.jpeg8_decode(abbreviated, tables=tables), expect)
+        ic.jpeg_decode(abbreviated, tables=tables), expect)
     # header: imagecodecs.jpeg_decode decodes header + data + EOI.
     header, body = full[:sos], full[sos:-2]
     np.testing.assert_array_equal(J.decode(body, header=header), expect)
@@ -765,7 +751,7 @@ def test_decode_tables_and_header():
 
 
 def test_decode_shape_and_bitspersample():
-    ref = ic.jpeg8_encode(_rgb())
+    ref = ic.jpeg_encode(_rgb())
     # Below 65500 pixels the frame header decides, as in imagecodecs.
     assert J.decode(ref, shape=(37, 53)).shape == (37, 53, 3)
     with pytest.raises(NotImplementedError):
@@ -773,30 +759,30 @@ def test_decode_shape_and_bitspersample():
     assert J.decode(ref, bitspersample=8).dtype == np.uint8
     with pytest.raises(ValueError):
         J.decode(ref, bitspersample=12)
-    u12 = ic.jpeg8_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
+    u12 = ic.jpeg_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
     assert J.decode(u12, bitspersample=12).dtype == np.uint16
     assert J.decode(u12, bitspersample=16).dtype == np.uint16
 
 
 def test_decode_out_buffer_uint16():
-    ref = ic.jpeg8_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
+    ref = ic.jpeg_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
     out = np.empty((9, 11), np.uint16)
     res = J.decode(ref, out=out)
     assert res is out
-    np.testing.assert_array_equal(out, ic.jpeg8_decode(ref))
+    np.testing.assert_array_equal(out, ic.jpeg_decode(ref))
     with pytest.raises(ValueError):
         J.decode(ref, out=np.empty((9, 11), np.uint8))
 
 
 def test_decoder_context_resets_options():
-    ref = ic.jpeg8_encode(_rgb(), subsampling="420")
+    ref = ic.jpeg_encode(_rgb(), subsampling="420")
     with oc.get_codec("jpeg").decoder() as dec:
         fast = dec.decode(ref, fancyupsampling=False)
         np.testing.assert_array_equal(fast, J.decode(ref, fancyupsampling=False))
         # The next call on the same handle is back to the default.
-        np.testing.assert_array_equal(dec.decode(ref), ic.jpeg8_decode(ref))
-        u12 = ic.jpeg8_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
-        np.testing.assert_array_equal(dec.decode(u12), ic.jpeg8_decode(u12))
+        np.testing.assert_array_equal(dec.decode(ref), ic.jpeg_decode(ref))
+        u12 = ic.jpeg_encode(_rng().integers(0, 4096, (9, 11), dtype=np.uint16))
+        np.testing.assert_array_equal(dec.decode(u12), ic.jpeg_decode(u12))
 
 
 @pytest.mark.parametrize("shape, dtype", [

@@ -18,11 +18,11 @@ which also compresses better; pass those to both calls to use them.
 
 Parameters take opencodecs' names or imagecodecs' (``bitspersample``,
 ``blocksize``, ``flags``). ``bits_per_sample`` defaults to the array's
-item size in bits, and to 8 for bytes. A signed 16 or 32-bit array
-sets the signed-sample flag, on encode from the input and on decode
-from ``dtype=`` or ``out=``, as imagecodecs does; an int8 array is
-coded as unsigned bytes, also as imagecodecs writes it. Pass
-``signed=`` to override either.
+item size in bits, and to 8 for bytes. A signed array (int8, int16 or
+int32) sets the signed-sample flag, on encode from the input and on
+decode from ``dtype=`` or ``out=``, as imagecodecs 2026.11.11 does
+(earlier releases of both coded int8 as unsigned bytes; pass
+``signed=False`` to read those). Pass ``signed=`` to override either.
 
 ``flags`` sets the AEC_DATA_* bits wholesale (default preprocessing
 only), and the boolean options (``signed``, ``msb``, ``preprocess``,
@@ -115,9 +115,10 @@ _DEFAULT_RSI = 2
 # override if their data fits in fewer bits than the dtype allows.
 _DTYPE_BITS = {
     np.dtype(np.uint8):  (8,  False),
-    # imagecodecs codes int8 without the signed flag; do the same, so
-    # int8 streams are the same bytes and read the same both ways.
-    np.dtype(np.int8):   (8,  False),
+    # Signed, as for every other signed type: imagecodecs 2026.11.11 fixed
+    # its aec_encode to set the flag for int8 (it coded int8 as unsigned
+    # bytes before, and so did this, to match it).
+    np.dtype(np.int8):   (8,  True),
     np.dtype(np.uint16): (16, False),
     np.dtype(np.int16):  (16, True),
     np.dtype(np.uint32): (32, False),
@@ -430,7 +431,8 @@ class AecCodec(Codec):
         if sample_dt is not None:
             if bps is None:
                 bps = 8 * sample_dt.itemsize
-            if signed is None and sample_dt.kind == "i" and sample_dt.itemsize > 1:
+            # int8 too, since imagecodecs 2026.11.11 codes int8 signed.
+            if signed is None and sample_dt.kind == "i":
                 signed = True
             if by_value:
                 # Samples land in the caller's array (``out``) or in a

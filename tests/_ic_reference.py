@@ -1,6 +1,6 @@
 """The imagecodecs release the compatibility tests compare against.
 
-The codec behavior those tests pin is imagecodecs 2026.8.16's: its
+The codec behavior those tests pin is imagecodecs 2026.11.11's: its
 parameter meanings, defaults and output layouts. Older releases differ in
 some of them, and some crash on the edge cases the tests probe (a 0-d
 array into delta_encode, an index into avif_decode), so a test file that
@@ -14,7 +14,7 @@ import importlib.metadata
 import pytest
 from packaging.version import Version
 
-IMAGECODECS_REFERENCE = "2026.8.16"
+IMAGECODECS_REFERENCE = "2026.11.11"
 
 
 def _installed() -> str | None:

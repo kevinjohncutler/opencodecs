@@ -42,24 +42,26 @@ def test_header_follows_spec(channels):
 
 
 @pytest.mark.parametrize("channels", [3, 4])
-def test_matches_imagecodecs_except_informative_byte(channels):
+def test_matches_imagecodecs(channels):
     imagecodecs = pytest.importorskip("imagecodecs")
     image = _image(channels)
     ours = QoiCodec().encode(image)
     theirs = imagecodecs.qoi_encode(image)
     np.testing.assert_array_equal(imagecodecs.qoi_decode(ours), image)
     np.testing.assert_array_equal(QoiCodec().decode(theirs), image)
-    if channels == 3:
-        assert ours == theirs
-    else:
-        assert ours[13] == 0 and theirs[13] == 1
-        assert ours[:13] == theirs[:13] and ours[14:] == theirs[14:]
-        assert QoiCodec().encode(image, srgb=False) == theirs
+    # imagecodecs 2026.11.11 writes colorspace byte 0 for RGBA as well
+    # (it wrote 1 before), so the bytes are now identical.
+    assert ours == theirs
+    linear = imagecodecs.qoi_encode(image, colorspace=1)
+    assert QoiCodec().encode(image, srgb=False) == linear
+    assert QoiCodec().encode(image, colorspace=1) == linear
+    assert QoiCodec().encode(image, colorspace="linear") == linear
+    assert QoiCodec().encode(image, colorspace=0) == theirs
 
 
 def test_unknown_option_raises():
     with pytest.raises(TypeError, match="unexpected option"):
-        QoiCodec().encode(_image(3), colorspace=1)
+        QoiCodec().encode(_image(3), colorspaces=1)
 
 
 def test_decode_rejects_unknown_options():

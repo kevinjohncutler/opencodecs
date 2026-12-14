@@ -264,3 +264,75 @@ def test_jpegls_codec_rejects_unknown_decode_options():
         codec.decode(blob, index=0)
     out = np.empty_like(arr)
     np.testing.assert_array_equal(codec.decode(blob, out=out), arr)
+
+
+# ---------------------------------------------------------------------------
+# imagecodecs.jpegls_encode's bitspersample, planar, transformation and
+# spiff, and jpegls_decode's planar: same bytes, same arrays.
+# ---------------------------------------------------------------------------
+
+
+def _ic_jpegls():
+    imagecodecs = pytest.importorskip("imagecodecs")
+    if not hasattr(imagecodecs, "jpegls_encode"):
+        pytest.skip("imagecodecs has no JPEG-LS")
+    return imagecodecs
+
+
+@pytest.mark.parametrize("kwargs, shape, dtype, top", [
+    ({}, (37, 53, 4), np.uint8, 256),
+    ({}, (37, 53, 3), np.uint16, 65536),
+    ({"bitspersample": 12}, (37, 53), np.uint16, 4096),
+    ({"bitspersample": 5}, (37, 53, 3), np.uint8, 32),
+    ({"planar": True}, (3, 37, 53), np.uint8, 256),
+    ({"planar": True}, (4, 37, 53), np.uint16, 4096),
+    ({"transformation": "hp1"}, (37, 53, 3), np.uint8, 256),
+    ({"transformation": 3}, (37, 53, 3), np.uint8, 256),
+    ({"spiff": True}, (37, 53), np.uint8, 256),
+    ({"spiff": True}, (37, 53, 3), np.uint8, 256),
+    ({"spiff": True}, (37, 53, 4), np.uint8, 256),
+    ({"spiff": True, "level": 2}, (37, 53, 3), np.uint16, 4096),
+])
+def test_jpegls_keywords_write_imagecodecs_bytes(kwargs, shape, dtype, top):
+    ic = _ic_jpegls()
+    import opencodecs as oc
+    rng = np.random.default_rng(31)
+    arr = rng.integers(0, top, size=shape).astype(dtype)
+    ours = oc.get_codec("jpegls").encode(arr, **kwargs)
+    assert ours == bytes(ic.jpegls_encode(arr, **kwargs))
+    if kwargs.get("level"):
+        return
+    planar = kwargs.get("planar", False)
+    np.testing.assert_array_equal(
+        oc.get_codec("jpegls").decode(ours, planar=planar), arr)
+
+
+@pytest.mark.parametrize("planar_stream", [False, True])
+@pytest.mark.parametrize("ncomp", [3, 4])
+def test_jpegls_decode_planar_matches_imagecodecs(planar_stream, ncomp):
+    ic = _ic_jpegls()
+    import opencodecs as oc
+    rng = np.random.default_rng(32)
+    arr = rng.integers(0, 256, size=(29, 41, ncomp), dtype=np.uint8)
+    blob = (encode(np.ascontiguousarray(np.moveaxis(arr, -1, 0)), planar=True)
+            if planar_stream else encode(arr))
+    for planar in (None, False, True):
+        theirs = ic.jpegls_decode(blob, planar=planar)
+        got = oc.get_codec("jpegls").decode(blob, planar=planar)
+        assert got.shape == theirs.shape
+        np.testing.assert_array_equal(got, theirs)
+    out = np.empty((ncomp, 29, 41), np.uint8)
+    assert decode(blob, planar=True, out=out) is out
+    np.testing.assert_array_equal(out, np.moveaxis(arr, -1, 0))
+
+
+def test_jpegls_keyword_refusals():
+    arr = np.full((8, 8), 300, np.uint16)
+    with pytest.raises(ValueError, match="does not fit"):
+        encode(arr, bitspersample=8)
+    with pytest.raises(ValueError, match="outside"):
+        encode(arr, bitspersample=17)
+    with pytest.raises(ValueError, match="outside"):
+        encode(arr.astype(np.uint8), bitspersample=1)
+    with pytest.raises(ValueError, match="transformation"):
+        encode(np.zeros((8, 8, 3), np.uint8), transformation="hp4")

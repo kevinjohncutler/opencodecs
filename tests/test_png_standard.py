@@ -270,16 +270,28 @@ def test_imagecodecs_filter_names(name):
         assert _filter_types(ours, 64, rows) <= {0, 1, 2, 3, 4}
 
 
-@pytest.mark.parametrize("value", [1, 2, 3, 4, 5, 7, "best"])
+@pytest.mark.parametrize("value,kind", [(1, 1), (2, 2), (3, 3), (4, 4)])
+def test_filter_type_numbers_select_one_filter_like_imagecodecs(value, kind):
+    # imagecodecs 2026.11.11 passes filter= to libpng, which reads 1-4 as
+    # the PNG filter type numbers (sub, up, average, paeth) for every row.
+    image = _gradient()
+    ours = PngCodec().encode(image, filter=value)
+    rows = image.shape[1] * 3
+    assert _filter_types(ours, image.shape[0], rows) <= {0, kind}
+    imagecodecs = pytest.importorskip("imagecodecs")
+    theirs = imagecodecs.png_encode(image, filter=value)
+    assert _filter_types(theirs, image.shape[0], rows) <= {0, kind}
+    np.testing.assert_array_equal(imagecodecs.png_decode(ours), image)
+
+
+@pytest.mark.parametrize("value", [5, 7, "best"])
 def test_filter_values_imagecodecs_refuses_are_refused(value):
-    # imagecodecs 2026.8.16 validates filter= against PNG.FILTER, so the
-    # libpng filter type numbers 1-4 are not filter settings there either.
     image = _gradient()
     with pytest.raises(ValueError) as caught:
         PngCodec().encode(image, filter=value)
     assert isinstance(caught.value, _png.PngError)
     imagecodecs = pytest.importorskip("imagecodecs")
-    with pytest.raises((ValueError, KeyError)):
+    with pytest.raises((ValueError, KeyError, RuntimeError)):
         imagecodecs.png_encode(image, filter=value)
 
 
@@ -329,7 +341,7 @@ def test_filter_option_errors():
     with pytest.raises(_png.PngError, match="unknown filter_choice"):
         PngCodec().encode(image, filter_choice="best")
     with pytest.raises(ValueError, match="bitmask"):
-        PngCodec().encode(image, filter=3)
+        PngCodec().encode(image, filter=5)       # 1-4 are filter types
     with pytest.raises(TypeError, match="unexpected option"):
         PngCodec().encode(image, filters=16)
 
@@ -441,3 +453,24 @@ def test_encode_rows_accepts_numthreads_like_encode():
     with pytest.raises(TypeError):
         PngCodec().encode_rows(iter(image), shape=image.shape,
                                dtype=image.dtype, quality=3)
+
+
+@pytest.mark.parametrize("kw", [
+    {"primaries": 9, "transfer": 16}, {"primaries": "bt2020", "transfer": "pq"},
+    {"primaries": 1, "transfer": 13, "matrix": 0}, {"primaries": 9},
+    {"transfer": "hlg"},
+])
+def test_cicp_chunk_equals_imagecodecs(kw):
+    """The cICP chunk, after IHDR, as imagecodecs 2026.8.16 and later
+    write it; a matrix other than 0 raises in both."""
+    imagecodecs = pytest.importorskip("imagecodecs")
+    image = _gradient()
+    ours = PngCodec().encode(image, **kw)
+    theirs = bytes(imagecodecs.png_encode(image, **kw))
+    # The chunk (length, type, payload, CRC) and where it sits: after IHDR.
+    assert ours.index(b"cICP") == theirs.index(b"cICP") == 37
+    assert ours[33:49] == theirs[33:49]
+    np.testing.assert_array_equal(PngCodec().decode(ours), image)
+    np.testing.assert_array_equal(imagecodecs.png_decode(ours), image)
+    with pytest.raises(ValueError, match="matrix"):
+        PngCodec().encode(image, primaries=9, transfer=16, matrix=1)

@@ -81,7 +81,8 @@ class Jpeg2kCodec(Codec):
     # all implemented by the native encoder. Anything else raises rather
     # than being dropped.
     _ENCODE_OPTIONS = ("lossless", "ratio", "codec", "codecformat",
-                       "colorspace", "planar", "tile", "bitspersample",
+                       "colorspace", "extrasample", "planar", "tile",
+                       "bitspersample",
                        "resolutions", "reversible", "mct", "verbose")
 
     def encode(self, data: Any, *, dest=None, level: float | None = None,
@@ -125,8 +126,13 @@ class Jpeg2kCodec(Codec):
     def decode(self, src: Any, *, numthreads: int | None = None,
                out=None, reduce: int = 0, planar: bool | None = None,
                verbose: Any = None, backend: str | None = None,
+               skipres: int | None = None,
                **opts) -> np.ndarray:
         """Decode JPEG 2000; see :func:`opencodecs.codecs._jpeg2k.decode`.
+
+        ``skipres`` is imagecodecs' name for ``reduce``: the number of
+        highest resolution levels to discard, so each dimension shrinks
+        by 2**skipres. Passing both with different values raises.
 
         ``backend="nvimgcodec"`` decodes on an NVIDIA GPU (opt-in; see
         :mod:`opencodecs.backends`): same dtype, shape and, for lossless
@@ -137,6 +143,14 @@ class Jpeg2kCodec(Codec):
         if opts:
             raise TypeError(
                 f"jpeg2k decode: unsupported options {sorted(opts)}")
+        if skipres is not None:
+            if reduce and int(reduce) != int(skipres):
+                raise ValueError(
+                    f"jpeg2k decode: reduce={reduce} and skipres={skipres} "
+                    f"disagree; pass one")
+            if int(skipres) < 0:
+                raise ValueError(f"skipres must be >= 0, got {skipres!r}")
+            reduce = int(skipres)
         hardware = _select_backend(backend, self.name, "decode")
         if hardware is not None:
             if reduce:

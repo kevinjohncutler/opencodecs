@@ -141,3 +141,21 @@ def test_codec_adapter_roundtrip():
     enc = codec.encode(data)
     assert codec.decode(enc) == data
     assert codec.signature(enc) is True
+
+
+@pytest.mark.parametrize("level", [None, 1, 2, 0, -5, 3, 99])
+def test_level_matches_imagecodecs(level):
+    """snappy 1.2's second compression level, as imagecodecs.snappy_encode
+    takes it: None is 1, other values clamp to 1-2."""
+    import opencodecs
+    if oc.levels()[1] < 2:
+        pytest.skip("the linked snappy predates compression levels")
+    ic = pytest.importorskip("imagecodecs")
+    data = (bytes(range(256)) * 64 + b"abcabcabd" * 500) * 8
+    codec = opencodecs.get_codec("snappy")
+    ours = codec.encode(data, level=level)
+    assert ours == oc.encode(data, level=level)
+    assert ours == bytes(ic.snappy_encode(data, level=level))
+    assert codec.decode(ours) == data
+    if level == 2:
+        assert len(ours) <= len(codec.encode(data))

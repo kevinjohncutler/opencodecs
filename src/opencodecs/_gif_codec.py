@@ -263,9 +263,9 @@ class GifCodec(Codec):
         drawn on its own over the background without earlier frames or
         disposal.
 
-        Differences from imagecodecs 2026.8.16: when the first frame
-        uses its transparent index, imagecodecs returns a fourth channel
-        that is 255 everywhere, while this returns RGB; for a disposal 3
+        When the first frame uses its transparent index the frames are
+        RGBA, alpha 0 where the background shows, as in imagecodecs
+        2026.11.11. Differences from imagecodecs: for a disposal 3
         frame that follows a disposal 2 frame, imagecodecs does not
         restore the previous canvas, while this does, as GIF89a section
         23 says; a frame that extends past the logical screen is clipped

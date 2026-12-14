@@ -221,3 +221,56 @@ def test_decode_of_the_third_party_animation_is_the_whole_stack(codec):
     assert got.shape == (8, 1050, 990, 4)
     ref = np.asarray(imagecodecs.webp_decode(data))
     assert np.array_equal(got, ref)
+
+
+# ---------------------------------------------------------------------------
+# Animated encode: a (frames, H, W, C) array, with imagecodecs' delay.
+# ---------------------------------------------------------------------------
+
+
+def _anim_frames(channels, seed=41):
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, 256, (N, 29, 43, channels), dtype=np.uint8)
+
+
+def _ic_anim_encode(frames, **kwargs):
+    try:
+        return bytes(imagecodecs.webp_encode(frames, **kwargs))
+    except Exception as exc:  # an imagecodecs build without WebPAnimEncoder
+        pytest.skip(f"this imagecodecs cannot encode a WebP animation: {exc}")
+
+
+@pytest.mark.parametrize("channels", [3, 4])
+@pytest.mark.parametrize("kwargs", [
+    {}, {"level": 80}, {"delay": 40}, {"level": 60, "method": 2, "delay": 250},
+])
+def test_animated_encode_matches_imagecodecs(codec, channels, kwargs):
+    """Same frames and keywords, same bytes when both link one libwebp."""
+    from opencodecs.codecs import _webp
+    frames = _anim_frames(channels)
+    ours = codec.encode(frames, **kwargs)
+    theirs = _ic_anim_encode(frames, **kwargs)
+    if imagecodecs.webp_version() == _webp.version():
+        assert ours == theirs
+    assert codec.frame_count(ours) == N
+    got = codec.decode(ours)
+    np.testing.assert_array_equal(got, imagecodecs.webp_decode(ours))
+    if "level" not in kwargs:
+        np.testing.assert_array_equal(got[..., :channels], frames)
+
+
+def test_animated_encode_delays(codec):
+    frames = _anim_frames(3)
+    # libwebp reports each frame's end time.
+    assert codec.open(codec.encode(frames)).timestamps == [
+        100 * (i + 1) for i in range(N)]
+    assert codec.open(codec.encode(frames, delay=70)).timestamps == [
+        70 * (i + 1) for i in range(N)]
+    assert codec.open(codec.encode(frames, delay=[10, 20, 30, 40, 50])
+                      ).timestamps == [10, 30, 60, 100, 150]
+    with pytest.raises(ValueError):
+        codec.encode(frames, delay=0)
+    with pytest.raises(ValueError):
+        codec.encode(frames, delay=[10, 20])
+    # One frame is a still and the delay is ignored, as in imagecodecs.
+    assert codec.encode(frames[:1], delay=70) == codec.encode(frames[0])

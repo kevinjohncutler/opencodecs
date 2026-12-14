@@ -54,15 +54,20 @@ class Blosc2Codec(Codec):
                splitmode=None,
                blocksize: int | None = None,
                numthreads: int | None = None,
+               codec: str | None = None,
+               filters=None,
+               filters_meta=None,
                out=None) -> bytes | None:
         """Encode as a blosc2 chunk; see ``opencodecs.codecs._blosc2.encode``.
 
-        The keywords and defaults are imagecodecs.blosc2_encode's:
-        ``shuffle`` takes c-blosc2's filter codes 0-4 or their names
-        ('noshuffle', 'shuffle', 'bitshuffle', 'delta', 'trunc_prec',
-        plus 'none' / 'byte' / 'bit' and True / False), and
-        ``splitmode`` takes 1-4 or 'always' / 'never' / 'auto' /
-        'forward'.
+        The keywords and defaults are imagecodecs.blosc2_encode's, which
+        since 2026.11.11 are python-blosc2's: ``codec`` names the inner
+        codec and ``filters`` / ``filters_meta`` the filter pipeline.
+        The earlier names still work: ``compressor`` for ``codec``, and
+        ``shuffle`` for one filter (c-blosc2's codes 0-4 or their names
+        'noshuffle', 'shuffle', 'bitshuffle', 'delta', 'trunc_prec', plus
+        'none' / 'byte' / 'bit' and True / False). ``splitmode`` takes
+        1-4 or 'always' / 'never' / 'auto' / 'forward'.
         """
         if isinstance(data, np.ndarray):
             # The native encoder picks imagecodecs' default typesize from
@@ -80,6 +85,7 @@ class Blosc2Codec(Codec):
             data, level=level, compressor=compressor,
             typesize=typesize, shuffle=shuffle, splitmode=splitmode,
             blocksize=blocksize, numthreads=native_workers(numthreads),
+            codec=codec, filters=filters, filters_meta=filters_meta,
         )
         return encoded_output(compressed, out, self.name, dest)
 

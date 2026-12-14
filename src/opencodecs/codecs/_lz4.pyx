@@ -42,7 +42,7 @@ def _frame_level(level):
 
 
 def encode(data, *, level: int | None = None, blocksizeid=None,
-           contentchecksum=None, blockchecksum=None) -> bytes:
+           contentchecksum=None, blockchecksum=None, contentsize=None) -> bytes:
     """Encode bytes-like input as an LZ4 frame.
 
     The keywords are imagecodecs.lz4f_encode's. ``blocksizeid`` is the
@@ -51,7 +51,9 @@ def encode(data, *, level: int | None = None, blocksizeid=None,
     for liblz4's default (4). The specification reserves 0 to 3 in the
     header, so any other value raises ``ValueError`` rather than being
     written. ``contentchecksum`` and ``blockchecksum`` set the frame's
-    content and block checksum flags (None means off). liblz4 lowers
+    content and block checksum flags (None means off). ``contentsize``
+    records the input's length in the frame header (None or True, the
+    default, as in imagecodecs; False leaves it out). liblz4 lowers
     the block size, and marks blocks independent, when the whole input
     fits in one block. ``level`` is clamped to -1 through 12, as
     imagecodecs does, so a level below -1 writes level -1's bytes.
@@ -79,7 +81,8 @@ def encode(data, *, level: int | None = None, blocksizeid=None,
     # back to the chunked grow-buffer path. ~3-6x decode speedup on
     # large payloads, no impact on encode throughput, no change to wire
     # compatibility (LZ4F_getFrameInfo is the standard way to read it).
-    prefs.frameInfo.contentSize = <unsigned long long> srcsize
+    if contentsize is None or contentsize:
+        prefs.frameInfo.contentSize = <unsigned long long> srcsize
     if blocksizeid is not None and int(blocksizeid) != 0:
         if int(blocksizeid) not in (4, 5, 6, 7):
             raise ValueError(
@@ -432,7 +435,36 @@ cdef class StreamEncoder:
 
 from libc.string cimport memcpy
 from libc.stdint cimport uint32_t, int32_t
-from lz4 cimport LZ4_decompress_safe
+from lz4 cimport LZ4_decompress_safe, LZ4_compress_default, LZ4_compressBound
+
+
+def block_encode(data):
+    """Encode bytes as one bare LZ4 block (no frame), LZ4_compress_default.
+
+    The inverse of :func:`block_decode`, which needs the input's length.
+    """
+    cdef const uint8_t[::1] src
+    cdef const uint8_t[::1] dst
+    cdef bytes out
+    cdef int ret, cap, n
+    try:
+        src = data
+    except (TypeError, ValueError, BufferError):
+        src = bytes(data)
+    if src.shape[0] > 0x7E000000:
+        raise Lz4Error(f'lz4 block: input of {src.shape[0]} bytes is too large')
+    n = <int> src.shape[0]
+    cap = LZ4_compressBound(n) if n else 1
+    out = PyBytes_FromStringAndSize(NULL, cap)
+    dst = out
+    if n == 0:
+        return b'\x00'
+    with nogil:
+        ret = LZ4_compress_default(<const char*> &src[0], <char*> &dst[0], n, cap)
+    if ret <= 0:
+        raise Lz4Error(f'LZ4_compress_default returned {ret}')
+    del dst
+    return out[:ret]
 
 
 def block_decode(data, Py_ssize_t size):

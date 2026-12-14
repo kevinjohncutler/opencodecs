@@ -84,9 +84,9 @@ class AvifCodec(Codec):
         ``level`` and ``lossless`` follow imagecodecs.avif_encode: with
         no level, or level=100, the file is lossless; a lower level is
         lossy at that quality, and a level of -1 or lower is lossy at
-        libavif's own default quality. One difference: imagecodecs codes
-        gray (1 or 2 sample) input lossless whatever the level, while
-        here the level applies to gray as well. ``lossless=True`` with a
+        libavif's own default quality, for gray as for color (imagecodecs
+        before 2026.11.11 coded gray lossless whatever the level).
+        ``lossless=True`` with a
         lower level raises rather than ignoring one of them, and
         ``lossless=False`` with no level is lossy at quality 60. A bare
         ``encode(a)`` is lossless, so ``decode(encode(a))`` returns
@@ -95,10 +95,11 @@ class AvifCodec(Codec):
         imagecodecs. Lossy color is coded
         4:4:4 unless ``yuv_format`` asks for subsampling, alpha is
         always lossless, as in imagecodecs. ``speed`` defaults to 6, as
-        libavif's avifenc does, where imagecodecs keeps libavif's library
-        default (libaom's slowest search): about 50x faster for about 10%
-        larger files at equal perceived quality. Pass ``speed=0`` for
-        imagecodecs' setting.
+        libavif's avifenc and imagecodecs (since 2026.11.11) do, rather
+        than libavif's library default (libaom's slowest search): about
+        50x faster for about 10% larger files at equal perceived
+        quality. The bytes equal imagecodecs' at every speed when both
+        link the same libavif and libaom.
 
         uint16 data is coded at the smallest of 10 and 12 bits that
         holds it; data needing more than 12 bits raises, since AV1
@@ -152,8 +153,13 @@ class AvifCodec(Codec):
 
     def decode(self, src: Any, *, numthreads: int | None = None,
                out=None, index: int | None = None,
-               backend: str | None = None, **opts) -> np.ndarray:
+               backend: str | None = None, codec=None,
+               **opts) -> np.ndarray:
         """Decode a still, or every image of a sequence.
+
+        ``codec`` picks the AV1 decoder, as in imagecodecs: ``'dav1d'``,
+        ``'aom'`` or ``'libgav1'``, or None for libavif's choice. One the
+        build lacks raises AvifError.
 
         A sequence decodes to a ``(frames, H, W, C)`` stack, matching
         `gif` and `webp` here and matching what imagecodecs returns for
@@ -189,7 +195,7 @@ class AvifCodec(Codec):
                     f"avif decode: index {index} out of range for "
                     f"{n_frames} image(s)")
             if n_frames > 1:
-                with AvifReader(data, numthreads=native_workers(numthreads)) as r:
+                with AvifReader(data, numthreads=native_workers(numthreads), codec=codec) as r:
                     frame = r.frame(i)
                 if out is None:
                     return frame
@@ -203,13 +209,13 @@ class AvifCodec(Codec):
                 target[...] = frame
                 return target
         if n_frames <= 1:
-            return _avif_decode(data, numthreads=native_workers(numthreads), out=out if out is None else array_output(out))
+            return _avif_decode(data, numthreads=native_workers(numthreads), out=out if out is None else array_output(out), codec=codec)
         if out is not None:
             raise ValueError(
                 "avif decode: out= cannot take a multi-image sequence; "
                 "decode without it, or use open() and write the frames "
                 "where you want them")
-        with AvifReader(data, numthreads=native_workers(numthreads)) as r:
+        with AvifReader(data, numthreads=native_workers(numthreads), codec=codec) as r:
             return np.stack([r.frame(i) for i in range(r.n_frames)])
 
     def frame_count(self, src: Any) -> int:
@@ -266,13 +272,14 @@ class AvifReader(Reader):
 
     is_chunked = True
 
-    def __init__(self, data, *, numthreads: int | None = None):
+    def __init__(self, data, *, numthreads: int | None = None, codec=None):
         import os
         import threading
         self._lock = threading.RLock()
         self._source = data if isinstance(data, NativeSource) else None
         self._numthreads = (os.cpu_count() or 4) if numthreads is None or numthreads <= 0 else numthreads
-        self._seq = _AvifSequence(data, native_workers(self._numthreads))
+        self._seq = _AvifSequence(data, native_workers(self._numthreads),
+                                  codec=codec)
 
     @property
     def n_frames(self) -> int:

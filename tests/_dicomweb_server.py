@@ -325,7 +325,7 @@ def synthetic_study(seed: int = 20260926) -> Study:
 
     j2k = lambda f: ic.jpeg2k_encode(  # noqa: E731
         f, level=0, reversible=True, codecformat=ic.JPEG2K.CODEC.J2K)
-    jpeg = [ic.jpeg8_encode(f, level=90) for f in gray8]
+    jpeg = [ic.jpeg_encode(f, level=90) for f in gray8]
 
     ct = Series(new_uid(), "CT", [
         inst(EXPLICIT_VR_LE, u12, lambda f: f.tobytes(), bits_stored=12),
@@ -341,7 +341,7 @@ def synthetic_study(seed: int = 20260926) -> Study:
         inst(RLE_LOSSLESS, rgb, lambda f: _rle(f, 0)),
         # Lossy: a correct decoder returns what libjpeg decodes, not the input.
         Instance(new_uid(), JPEG_BASELINE, gray8, jpeg,
-                 np.stack([ic.jpeg8_decode(p) for p in jpeg])),
+                 np.stack([ic.jpeg_decode(p) for p in jpeg])),
     ])
     try:
         from opencodecs.codecs import _openjph

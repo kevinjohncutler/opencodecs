@@ -116,15 +116,15 @@ _PROFILES = ("IMF", "BROADCAST")
 def _quantization(level):
     """imagecodecs' reading of ``level``: (qstep, qfactor).
 
-    Below 1 it is the irreversible quantization step, clamped to
+    Up to 1 it is the irreversible quantization step, clamped to
     [0, 1] and held as a float32, and a step under 1e-5 means none at
-    all. From 1 up it is a
-    JPEG-style quality factor, clamped to [1, 100].
+    all. Above 1 it is a JPEG-style quality factor, clamped to
+    [1, 100] (imagecodecs 2026.11.11: ``level <= 1.0`` is a step).
     """
     if level is None:
         return 0.0, 0
     level = float(level)
-    if level < 1.0:
+    if level <= 1.0:
         # imagecodecs holds the step in a C float before the 1e-5 test,
         # so a level of exactly 1e-5 (9.99999975e-6 as a float) is
         # lossless there; rounding it the same way keeps the bytes equal.
@@ -161,6 +161,7 @@ def encode(
     prog_order=None,
     profile=None,
     num_decomp=None,
+    bitspersample=None,
 ) -> bytes:
     """Encode an ndarray as an HTJ2K codestream.
 
@@ -194,8 +195,11 @@ def encode(
     tile : (int, int), optional
         Tile ``(width, height)``; ``None`` writes one tile.
     resolutions : int, optional
-        DWT decomposition levels, clamped to what the image (or tile)
-        size allows. 0 or ``None`` keeps OpenJPH's default of 5.
+        Resolution levels, one more than the DWT decompositions, as
+        imagecodecs 2026.11.11 reads it (before, it was the number of
+        decompositions); clamped to 1-33 and to what the image (or tile)
+        size allows. ``None`` keeps OpenJPH's default of 6 (5
+        decompositions).
     reversible : bool, optional
         Force the reversible (5/3) or irreversible (9/7) path. ``None``
         picks reversible exactly when ``level`` asks for no loss.
@@ -214,6 +218,11 @@ def encode(
         DWT decomposition levels, used exactly as given (no clamping).
         Kept from earlier opencodecs releases; ``resolutions`` is the
         imagecodecs name.
+    bitspersample : int, optional
+        Significant bits per sample written to the codestream, from 1 to
+        the dtype's bit width; ``None`` is the dtype's width. float32
+        takes only 32. A sample outside that many bits raises ValueError
+        (imagecodecs writes it without a check).
 
     Returns
     -------
@@ -247,8 +256,9 @@ def encode(
         height, width = arr.shape
         components = 1
     elif arr.ndim == 3:
-        if planar is None:
-            planar = arr.shape[2] > 4 and arr.shape[0] <= 4
+        # No guessing from the shape: imagecodecs 2026.11.11 dropped its
+        # "last axis > 4 and first <= 4 means planar" rule, so a 3-D
+        # array is (height, width, components) unless planar=True.
         if planar:
             components, height, width = arr.shape
         else:
@@ -263,6 +273,25 @@ def encode(
         raise OpenJphError(
             f"HTJ2K encode: {components} components; a codestream holds "
             f"at most 16384")
+
+    bit_depth = 8 * itemsize
+    if bitspersample is not None:
+        bit_depth = int(bitspersample)
+        if is_float and bit_depth != 32:
+            raise ValueError("HTJ2K encode: float32 requires bitspersample=32")
+        if not 1 <= bit_depth <= 8 * itemsize:
+            raise ValueError(
+                f"HTJ2K encode: bitspersample={bitspersample!r} is outside "
+                f"1-{8 * itemsize} for {arr.dtype}")
+        if bit_depth < 8 * itemsize and arr.size:
+            if is_signed:
+                lo, hi = -(1 << (bit_depth - 1)), (1 << (bit_depth - 1)) - 1
+            else:
+                lo, hi = 0, (1 << bit_depth) - 1
+            if arr.min() < lo or arr.max() > hi:
+                raise ValueError(
+                    f"HTJ2K encode: a sample does not fit in "
+                    f"bitspersample={bit_depth} (range {lo} to {hi})")
 
     qstep, qfactor = _quantization(level)
     lossy_level = qstep > 0.0 or qfactor > 0
@@ -313,11 +342,25 @@ def encode(
         decomp = int(num_decomp)
         if decomp < 0:
             raise ValueError(f"num_decomp must be >= 0, got {num_decomp}")
-    elif resolutions:
-        decomp = min(int(resolutions),
+    elif resolutions is not None:
+        # The number of resolution levels, one more than decompositions,
+        # as imagecodecs 2026.11.11 reads it (clamped to 1-33).
+        decomp = min(max(1, min(int(resolutions), 33)) - 1,
                      _max_decompositions(width, height, tile_w, tile_h))
 
-    tp = 0 if tilepart is None else int(tilepart)
+    if tilepart is None:
+        tp = 0
+    elif isinstance(tilepart, str):
+        # imagecodecs' HTJ2K.TILEPART flag names, or both joined by '|'.
+        names = {"resolutions": 1, "components": 2, "r": 1, "c": 2}
+        tp = 0
+        for part in tilepart.lower().replace(",", "|").split("|"):
+            part = part.strip()
+            if part not in names:
+                raise ValueError(f"HTJ2K encode: unknown tilepart {tilepart!r}")
+            tp |= names[part]
+    else:
+        tp = int(tilepart)
     block_w = block_h = 0
     if block_size is not None:
         block_w, block_h = (int(v) for v in block_size)
@@ -335,7 +378,7 @@ def encode(
     p.width = <int> width
     p.height = <int> height
     p.components = <int> components
-    p.bit_depth = 8 * itemsize
+    p.bit_depth = bit_depth
     p.is_signed = 1 if is_signed else 0
     p.bytes_per_sample = <int> itemsize
     p.src_planar = 1 if (planar or components == 1) else 0

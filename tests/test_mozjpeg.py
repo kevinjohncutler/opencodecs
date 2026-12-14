@@ -141,7 +141,7 @@ def test_mozjpeg_list_input_is_not_cast():
     # of being cast to uint8, which 0.4.0 did.
     ic = pytest.importorskip("imagecodecs")
     with pytest.raises(Exception):
-        ic.jpeg8_encode([[1, 2], [3, 4]])
+        ic.jpeg_encode([[1, 2], [3, 4]])
     with pytest.raises(mz.MozJpegError, match="dtype"):
         mz.encode([[1, 2], [3, 4]])
     with pytest.raises(mz.MozJpegError, match="dtype"):
@@ -157,8 +157,9 @@ def test_mozjpeg_list_input_is_not_cast():
 
 def _ic():
     ic = pytest.importorskip("imagecodecs")
-    if not getattr(getattr(ic, "JPEG8", None), "available", False):
-        pytest.skip("imagecodecs has no jpeg8")
+    if not getattr(getattr(ic, "JPEG", None) or getattr(ic, "JPEG8", None),
+                   "available", False):
+        pytest.skip("imagecodecs has no jpeg codec")
     return ic
 
 
@@ -168,15 +169,15 @@ def _streams(ic):
     u16 = rng.integers(0, 65536, (9, 11), dtype=np.uint16)
     c4 = rng.integers(0, 256, (16, 24, 4), dtype=np.uint8)
     return {
-        "12-bit DCT": ic.jpeg8_encode(u12),
-        "12-bit lossless": ic.jpeg8_encode(u12, lossless=True),
-        "16-bit lossless": ic.jpeg8_encode(u16, lossless=True,
+        "12-bit DCT": ic.jpeg_encode(u12),
+        "12-bit lossless": ic.jpeg_encode(u12, lossless=True),
+        "16-bit lossless": ic.jpeg_encode(u16, lossless=True,
                                            bitspersample=16),
-        "8-bit lossless": ic.jpeg8_encode(_smooth_rgb((16, 24, 3)),
+        "8-bit lossless": ic.jpeg_encode(_smooth_rgb((16, 24, 3)),
                                           lossless=True),
-        "cmyk": ic.jpeg8_encode(c4, colorspace="cmyk", outcolorspace="cmyk"),
-        "ycck": ic.jpeg8_encode(c4, colorspace="cmyk", outcolorspace="ycck"),
-        "four components, no Adobe marker": ic.jpeg8_encode(c4),
+        "cmyk": ic.jpeg_encode(c4, colorspace="cmyk", outcolorspace="cmyk"),
+        "ycck": ic.jpeg_encode(c4, colorspace="cmyk", outcolorspace="ycck"),
+        "four components, no Adobe marker": ic.jpeg_encode(c4),
     }
 
 
@@ -187,7 +188,7 @@ def test_mozjpeg_decodes_what_imagecodecs_writes(kind):
     import opencodecs as oc
     ic = _ic()
     stream = _streams(ic)[kind]
-    expect = ic.jpeg8_decode(stream)
+    expect = ic.jpeg_decode(stream)
     np.testing.assert_array_equal(mz.decode(stream), expect)
     np.testing.assert_array_equal(oc.get_codec("mozjpeg").decode(stream),
                                   expect)
@@ -206,8 +207,8 @@ def test_mozjpeg_finds_the_frame_header_past_other_markers(kind):
     app15 = b"\xff\xef" + (2 + 300).to_bytes(2, "big") + bytes(range(256)) \
         + bytes(44)
     padded = stream[:2] + b"\xff\xff" + app15 + stream[2:]
-    expect = ic.jpeg8_decode(padded)
-    np.testing.assert_array_equal(expect, ic.jpeg8_decode(stream))
+    expect = ic.jpeg_decode(padded)
+    np.testing.assert_array_equal(expect, ic.jpeg_decode(stream))
     for buf in (padded, bytearray(padded), memoryview(padded)):
         np.testing.assert_array_equal(mz.decode(buf), expect)
 
@@ -271,10 +272,10 @@ def test_mozjpeg_honors_subsampling_spellings_and_defaults():
 
 def test_mozjpeg_decode_options_match_imagecodecs():
     ic = _ic()
-    stream = ic.jpeg8_encode(_smooth_rgb((37, 53, 3)))
+    stream = ic.jpeg_encode(_smooth_rgb((37, 53, 3)))
     for kwargs in (dict(outcolorspace="gray"), dict(outcolorspace="rgba"),
                    dict(colorspace="rgb"), dict(outcolorspace="ycbcr")):
         np.testing.assert_array_equal(mz.decode(stream, **kwargs),
-                                      ic.jpeg8_decode(stream, **kwargs))
+                                      ic.jpeg_decode(stream, **kwargs))
     np.testing.assert_array_equal(mz.decode(stream, fancyupsampling=False),
                                   tj_decode(stream, fancyupsampling=False))

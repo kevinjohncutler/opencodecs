@@ -83,9 +83,11 @@ def test_avif_uint16_matches_imagecodecs_at_the_same_depth():
     ic = _imagecodecs_avif()
     rng = np.random.default_rng(5)
     arr = rng.integers(0, 4096, (32, 48, 3)).astype(np.uint16)
-    # speed=0 is imagecodecs' default; ours is 6 (see the codec docstring).
-    ours = avif.encode(arr, speed=0)
+    # Both default to speed 6 (imagecodecs since 2026.11.11).
+    ours = avif.encode(arr)
     assert ours == bytes(ic.avif_encode(arr, bitspersample=12))
+    assert avif.encode(arr, speed=0) == bytes(
+        ic.avif_encode(arr, bitspersample=12, speed=0))
     np.testing.assert_array_equal(ic.avif_decode(ours), arr)
 
 
@@ -162,10 +164,10 @@ def test_avif_level_alone_is_lossy_like_imagecodecs():
     ic = _imagecodecs_avif()
     rng = np.random.default_rng(10)
     arr = rng.integers(0, 256, (64, 48, 3), dtype=np.uint8)
-    lossless = avif.encode(arr, speed=0)
-    # No level and level=100 are lossless, and identical to imagecodecs at
-    # its speed (libavif's default, 0; ours defaults to 6).
-    assert lossless == avif.encode(arr, level=100, speed=0) == bytes(ic.avif_encode(arr))
+    lossless = avif.encode(arr)
+    # No level and level=100 are lossless, and identical to imagecodecs,
+    # which defaults to speed 6 as this package does since 2026.11.11.
+    assert lossless == avif.encode(arr, level=100) == bytes(ic.avif_encode(arr))
     assert lossless == bytes(ic.avif_encode(arr, level=100))
     for level in (30, 90):
         ours = avif.encode(arr, level=level)
@@ -234,27 +236,29 @@ def test_avif_gray_lossless_bytes_match_imagecodecs():
             (rng.integers(0, 4096, (32, 48)).astype(np.uint16),
              {"bitspersample": 12})):
         theirs = bytes(ic.avif_encode(arr, **kwargs))
-        assert avif.encode(arr, speed=0, **kwargs) == theirs
+        assert avif.encode(arr, **kwargs) == theirs
         assert _nclx(theirs)[2] == 2
 
 
 
 def test_avif_documented_differences_from_imagecodecs():
-    """The two differences the docs state, checked against imagecodecs.
+    """Gray follows ``level`` in both; tiling is the remaining difference.
 
-    imagecodecs codes gray AVIF lossless whatever ``level`` says, and
-    here the level is honored. imagecodecs does not tile by default and
-    this codec tiles 4x4 from 1024 px on the long axis, so only
-    ``tilelog2=(0, 0)`` gives the untiled stream there.
+    imagecodecs before 2026.11.11 coded gray AVIF lossless whatever
+    ``level`` said; since then both libraries honor the level. imagecodecs
+    does not tile by default and this codec tiles 4x4 from 1024 px on the
+    long axis, so only ``tilelog2=(0, 0)`` gives the untiled stream there.
     """
     ic = _imagecodecs_avif()
     rng = np.random.default_rng(15)
     gray = rng.integers(0, 256, (40, 56), dtype=np.uint8)
-    np.testing.assert_array_equal(
+    assert not np.array_equal(
         ic.avif_decode(ic.avif_encode(gray, level=30)), gray)
     ours = avif.decode(avif.encode(gray, level=30))
     assert not np.array_equal(ours, gray)
     np.testing.assert_array_equal(avif.decode(avif.encode(gray)), gray)
+    np.testing.assert_array_equal(
+        ic.avif_decode(ic.avif_encode(gray)), gray)
 
     wide = rng.integers(0, 256, (40, 1030), dtype=np.uint8)
     untiled = avif.encode(wide, tilelog2=(0, 0))
@@ -290,9 +294,8 @@ def test_avif_lossy_defaults_follow_imagecodecs():
     rgba = _sharp_rgba()
     rgb = np.ascontiguousarray(rgba[..., :3])
     for level in (30, 60, 90):
-        # Speed is the one default this package does not share with
-        # imagecodecs (6 here, libavif's 0 there): compare at imagecodecs'.
-        ours = avif.encode(rgba, level=level, speed=0)
+        # Both default to speed 6 (imagecodecs since 2026.11.11).
+        ours = avif.encode(rgba, level=level)
         theirs = bytes(ic.avif_encode(rgba, level=level))
         assert _av1c(ours)["subsampling"] == _av1c(theirs)["subsampling"] == 0
         back = avif.decode(ours)
@@ -620,3 +623,23 @@ def test_heif_encode_takes_imagecodecs_enum_values():
     for value in (0, 2, 4, True, "av1"):
         with pytest.raises(ValueError):
             heif.encode(rgb, compression=value)
+
+
+def test_avif_decode_codec_choice_like_imagecodecs():
+    """``codec`` picks the AV1 decoder, imagecodecs' keyword."""
+    ic = _imagecodecs_avif()
+    rng = np.random.default_rng(16)
+    rgb = rng.integers(0, 256, (37, 53, 3), dtype=np.uint8)
+    blob = bytes(ic.avif_encode(rgb, level=70))
+    base = avif.decode(blob)
+    for codec in (None, "auto", "dav1d", "DAV1D", 2, 0):
+        np.testing.assert_array_equal(avif.decode(blob, codec=codec), base)
+    lossless = bytes(ic.avif_encode(rgb))
+    np.testing.assert_array_equal(
+        ic.avif_decode(lossless, codec="dav1d"),
+        avif.decode(lossless, codec="dav1d"))
+    with pytest.raises(ValueError, match="unknown AVIF codec"):
+        avif.decode(blob, codec="vp9")
+    # An encode-only codec, or one this build lacks, fails in libavif.
+    with pytest.raises(Exception, match="(?i)codec"):
+        avif.decode(blob, codec="svt")

@@ -94,7 +94,14 @@ def _bitpack(values: np.ndarray, bitspersample: int, runlen: int = 0,
     """Pack unsigned integers in the layout ``bitorder`` and ``runlen`` name."""
     _check_layout(bitspersample, runlen, bitorder)
     flat = values.reshape(-1)
-    if bitspersample < flat.dtype.itemsize * 8 and flat.size:
+    native_pack = None
+    if bitspersample <= 56 and bitorder != ">" and not (
+            bitorder is None and bitspersample in (8, 16, 32, 64)):
+        try:
+            from .codecs._bytetools import packints_encode as native_pack
+        except ImportError:
+            native_pack = None
+    if native_pack is None and bitspersample < flat.dtype.itemsize * 8 and flat.size:
         top = int(flat.max())
         if top >> bitspersample:
             # imagecodecs masks such samples to their low bits, which
@@ -113,6 +120,23 @@ def _bitpack(values: np.ndarray, bitspersample: int, runlen: int = 0,
         # Whole bytes, most significant first: the big-endian integers.
         return flat.astype(f">u{bitspersample // 8}", copy=False).tobytes()
     lsb_first = bitorder == "<"
+    if bitspersample == 1:
+        # numpy's packbits is 1-bit packing, rows padded to a byte along
+        # the last axis: 2 ms for 16 M samples where the 32-bit kernel
+        # takes 14 (imagecodecs takes 2).
+        if flat.size and flat.max() > 1:
+            raise ValueError(
+                f"packints: sample value {int(flat.max())} does not fit in 1 bits")
+        rows = flat.reshape(-1, runlen) if runlen else flat
+        return np.packbits(rows, axis=-1,
+                           bitorder="little" if lsb_first else "big").tobytes()
+    if native_pack is not None:
+        # One native pass that also checks every sample fits (the max()
+        # above is a second pass over the input); the packbits path below
+        # first expanded every sample to bitspersample bytes (207 ms for
+        # 16 M 12-bit samples, where imagecodecs took 23).
+        native = np.ascontiguousarray(flat, dtype=flat.dtype.newbyteorder("="))
+        return native_pack(native, bitspersample, runlen, lsb_first)
     if runlen and (runlen * bitspersample) % 8:
         return _pack_rows(flat.reshape(-1, runlen), bitspersample, lsb_first)
     # One continuous stream (a row padding that adds nothing is the same).

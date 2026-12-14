@@ -37,6 +37,19 @@ int oc_webp_encode(
     int thread_level, int method,
     uint8_t **out_ptr, size_t *out_size);
 
+/*
+ * Encode an animation of ``frames`` C-contiguous frames, each
+ * ``frame_bytes`` long, with WebPAnimEncoder. Every frame uses the
+ * settings oc_webp_encode uses for a still. ``timestamps`` holds
+ * frames + 1 start times in milliseconds; the last one ends the final
+ * frame. Same return and ownership contract as oc_webp_encode.
+ */
+int oc_webp_encode_anim(
+    const uint8_t *buf, int frames, int width, int height, int stride,
+    size_t frame_bytes, int has_alpha, int lossless, float quality,
+    int thread_level, int method, const int *timestamps,
+    uint8_t **out_ptr, size_t *out_size);
+
 void oc_webp_free(void *ptr);
 
 #ifdef __cplusplus

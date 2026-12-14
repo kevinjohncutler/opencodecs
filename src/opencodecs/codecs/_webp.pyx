@@ -22,7 +22,7 @@ import numpy as np
 cimport numpy as cnp
 
 from webp cimport (
-    oc_webp_encode, oc_webp_free, WebPGetEncoderVersion,
+    oc_webp_encode, oc_webp_encode_anim, oc_webp_free, WebPGetEncoderVersion,
     WebPGetFeatures, WebPBitstreamFeatures,
     WebPDecodeRGBInto, WebPDecodeRGBAInto,
     VP8_STATUS_OK,
@@ -49,9 +49,43 @@ def version() -> str:
     return f'libwebp {(v >> 16) & 0xff}.{(v >> 8) & 0xff}.{v & 0xff}'
 
 
+def _anim_timestamps(delay, int frames):
+    """Frame start times in ms (frames + 1 of them) for ``delay``.
+
+    imagecodecs takes one delay for every frame, rounded to whole
+    milliseconds, default 100, from 1 to INT_MAX // frames. A sequence
+    of per-frame delays is also accepted here.
+    """
+    if delay is None:
+        delays = [100] * frames
+    elif np.ndim(delay) == 0:
+        delays = [int(round(float(delay)))] * frames
+    else:
+        delays = [int(round(float(d))) for d in delay]
+        if len(delays) != frames:
+            raise ValueError(
+                f'WebP encode: {len(delays)} delays for {frames} frames')
+    total = 0
+    stamps = [0]
+    for d in delays:
+        if d < 1:
+            raise ValueError(f'WebP encode: delay={delay!r} out of range')
+        total += d
+        if total > 2147483647:
+            raise ValueError(f'WebP encode: delay={delay!r} out of range')
+        stamps.append(total)
+    return np.asarray(stamps, dtype=np.intc)
+
+
 def encode(data, *, level=None, lossless=None, numthreads=None,
-           method=None) -> bytes:
-    """Encode a uint8 image as WebP.
+           method=None, delay=None) -> bytes:
+    """Encode a uint8 image, or an animation, as WebP.
+
+    A 4-D ``(frames, H, W, 3|4)`` array with more than one frame is
+    written as an animation with WebPAnimEncoder, as imagecodecs does,
+    every frame coded with the settings below. ``delay`` is the frame
+    duration in milliseconds (default 100), one value for all frames as
+    in imagecodecs or one per frame; it is ignored for a single image.
 
     The parameters mean what they mean in ``imagecodecs.webp_encode``.
     For an ``(H, W, 3)`` or ``(H, W, 4)`` array that imagecodecs also
@@ -71,13 +105,12 @@ def encode(data, *, level=None, lossless=None, numthreads=None,
         smallest). Fractions are kept. A negative level selects lossless
         encoding at the default effort, as in imagecodecs.
     lossless : bool, optional
-        ``None`` (default) encodes losslessly. Any other value is read
-        as imagecodecs reads it, ``int(lossless)``, nonzero meaning
-        lossless: ``True``, ``1`` and NumPy bools select lossless,
-        ``False``, ``0`` and ``0.5`` lossy, and a string that is not an
-        integer, such as ``'no'``, raises ``ValueError``. Lossless output is exact: RGB
-        values under fully transparent pixels are kept
-        (``WebPConfig.exact=1``).
+        ``None`` (default) encodes losslessly unless ``level`` is given
+        and non-negative, as imagecodecs 2026.11.11 does. Any other
+        value is read as a truth value, ``bool(lossless)``, as there.
+        A negative level means lossless whatever ``lossless`` says.
+        Lossless output is exact: RGB values under fully transparent
+        pixels are kept (``WebPConfig.exact=1``).
     numthreads : int, optional
         ``None`` or ``<=0`` uses the libwebp default (single-threaded).
         Any positive value enables libwebp's worker thread for entropy
@@ -110,6 +143,10 @@ def encode(data, *, level=None, lossless=None, numthreads=None,
             raise WebpError(f'WebP encode: unsupported dtype {data.dtype}')
         arr = np.ascontiguousarray(data)
 
+    if arr.ndim == 4 and arr.shape[0] == 1:
+        arr = arr[0]
+    if arr.ndim == 4:
+        return _encode_anim(arr, level, lossless, numthreads, method, delay)
     if arr.ndim == 2:
         # Promote grayscale to RGB so libwebp accepts it.
         arr = np.stack([arr] * 3, axis=-1)
@@ -133,19 +170,13 @@ def encode(data, *, level=None, lossless=None, numthreads=None,
     # imagecodecs: level None -> 75, clamped to [-1, 100]; a negative
     # level means lossless at the default effort.
     quality = 75.0 if level is None else min(float(level), 100.0)
-    # imagecodecs computes int(lossless is None or lossless or level < 0),
-    # so a value int() cannot read, such as the string 'no', raises.
-    lossless_v = lossless is None or lossless or quality < 0
-    try:
-        lossless_c = 1 if int(lossless_v) else 0
-    except ValueError:
-        raise ValueError(
-            f'WebP encode: lossless={lossless!r} is not a truth value or '
-            f'integer') from None
-    except TypeError:
-        raise TypeError(
-            f'WebP encode: lossless must be a truth value or integer, '
-            f'got {type(lossless).__name__}') from None
+    # imagecodecs 2026.11.11: lossless unless a non-negative level is
+    # given; an explicit lossless= is a truth value; level < 0 always
+    # means lossless.
+    if lossless is None:
+        lossless_c = 1 if (level is None or quality < 0) else 0
+    else:
+        lossless_c = 1 if (bool(lossless) or quality < 0) else 0
     if quality < 0: quality = 75.0
 
     # imagecodecs: method None -> 4, otherwise clamped to [0, 6].
@@ -174,6 +205,64 @@ def encode(data, *, level=None, lossless=None, numthreads=None,
         out = PyBytes_FromStringAndSize(
             <char*> shim_ptr, <Py_ssize_t> out_size)
         return out
+    finally:
+        oc_webp_free(shim_ptr)
+
+
+cdef tuple _encode_settings(level, lossless, numthreads, method):
+    """(quality, lossless, thread_level, method) as encode() reads its
+    arguments, imagecodecs 2026.11.11's rules."""
+    cdef float quality = 75.0 if level is None else min(float(level), 100.0)
+    if lossless is None:
+        lossless_c = 1 if (level is None or quality < 0) else 0
+    else:
+        lossless_c = 1 if (bool(lossless) or quality < 0) else 0
+    if quality < 0:
+        quality = 75.0
+    method_c = 4 if method is None else min(max(int(method), 0), 6)
+    thread_level = 0 if numthreads is None or int(numthreads) <= 0 else 1
+    return quality, lossless_c, thread_level, method_c
+
+
+cdef bytes _encode_anim(cnp.ndarray arr, level, lossless, numthreads,
+                        method, delay):
+    cdef:
+        int frames = <int> arr.shape[0]
+        int height = <int> arr.shape[1]
+        int width = <int> arr.shape[2]
+        int channels = <int> arr.shape[3]
+        float quality
+        int lossless_c, thread_level, method_c, rc
+        uint8_t* shim_ptr = NULL
+        size_t out_size = 0
+        cnp.ndarray stamps
+        const int* stamps_ptr
+        const uint8_t* src_ptr
+        size_t frame_bytes
+        int stride
+    if channels not in (3, 4):
+        raise WebpError(f'WebP encode: unsupported channel count {channels}')
+    if not (0 < width <= 16383 and 0 < height <= 16383):
+        raise WebpError(f'WebP encode: invalid frame size {width}x{height}')
+    quality, lossless_c, thread_level, method_c = _encode_settings(
+        level, lossless, numthreads, method)
+    stamps = _anim_timestamps(delay, frames)
+    stamps_ptr = <const int*> cnp.PyArray_DATA(stamps)
+    src_ptr = <const uint8_t*> cnp.PyArray_DATA(arr)
+    stride = width * channels
+    frame_bytes = <size_t> height * <size_t> stride
+    with nogil:
+        rc = oc_webp_encode_anim(
+            src_ptr, frames, width, height, stride, frame_bytes,
+            1 if channels == 4 else 0, lossless_c, quality,
+            thread_level, method_c, stamps_ptr, &shim_ptr, &out_size)
+    if rc != 0 or shim_ptr == NULL or out_size == 0:
+        if shim_ptr != NULL:
+            oc_webp_free(shim_ptr)
+        raise WebpError(f'WebP animated encode failed (rc={rc})')
+    try:
+        return PyBytes_FromStringAndSize(<char*> shim_ptr,
+                                         <Py_ssize_t> out_size)
     finally:
         oc_webp_free(shim_ptr)
 

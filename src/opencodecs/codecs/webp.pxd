@@ -85,6 +85,12 @@ cdef extern from "webp_shim.h" nogil:
         int thread_level, int method,
         uint8_t** out_ptr, size_t* out_size,
     )
+    int oc_webp_encode_anim(
+        const uint8_t* buf, int frames, int width, int height, int stride,
+        size_t frame_bytes, int has_alpha, int lossless, float quality,
+        int thread_level, int method, const int* timestamps,
+        uint8_t** out_ptr, size_t* out_size,
+    )
     void oc_webp_free(void* ptr)
 
 

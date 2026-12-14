@@ -45,6 +45,7 @@ cdef extern from 'blosc2.h' nogil:
     # Compression parameters, declared up to the fields set here; the C
     # compiler sees the full struct from the header. Start from
     # BLOSC2_CPARAMS_DEFAULTS and override, as blosc2's own examples do.
+    const char* BLOSC2_VERSION_STRING
     int BLOSC2_MAX_FILTERS
     ctypedef struct blosc2_cparams:
         uint8_t compcode
@@ -54,6 +55,7 @@ cdef extern from 'blosc2.h' nogil:
         int32_t blocksize
         int splitmode
         uint8_t filters[6]
+        uint8_t filters_meta[6]
     const blosc2_cparams BLOSC2_CPARAMS_DEFAULTS
 
     # Partial decompression: pull items [start, start+nitems) out of a

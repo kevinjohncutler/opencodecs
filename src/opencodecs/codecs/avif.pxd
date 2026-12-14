@@ -140,6 +140,7 @@ cdef extern from 'avif/avif.h' nogil:
         avifEncoder* encoder, const avifImage* image, avifRWData* output)
 
     ctypedef struct avifDecoder:
+        avifCodecChoice codecChoice
         int maxThreads
         # Sequence outputs, valid after avifDecoderParse(). imageCount
         # is 1 for a plain still, so it doubles as "is this a

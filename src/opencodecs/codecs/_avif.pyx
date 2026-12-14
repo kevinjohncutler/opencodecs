@@ -26,6 +26,8 @@ from avif cimport (
     AVIF_RGB_FORMAT_RGB, AVIF_RGB_FORMAT_RGBA,
     AVIF_RGB_FORMAT_GRAY, AVIF_RGB_FORMAT_GRAYA,
     AVIF_CODEC_CHOICE_AUTO, AVIF_CODEC_CHOICE_AOM, AVIF_CODEC_CHOICE_SVT,
+    AVIF_CODEC_CHOICE_DAV1D, AVIF_CODEC_CHOICE_LIBGAV1,
+    AVIF_CODEC_CHOICE_RAV1E, AVIF_CODEC_CHOICE_AVM,
     avifPixelFormat, avifCodecChoice,
     avifImage, avifImageCreate, avifImageCreateEmpty, avifImageDestroy,
     avifRGBImage, avifRGBImageSetDefaults,
@@ -122,10 +124,10 @@ def encode(data, *, level: int | None = None,
         channel is always coded lossless, as imagecodecs does.
     speed : int, optional
         Encoder speed 0-10 (lower = slower / smaller files). None
-        (default) is 6, as libavif's avifenc uses: about 50x faster than
-        libavif's library default (libaom's slowest search, 0), which
-        imagecodecs keeps, for about 10% larger files at equal
-        perceived quality. Values outside 0-10 are clamped to that
+        (default) is 6, as libavif's avifenc and imagecodecs (since
+        2026.11.11) use: about 50x faster than libavif's library default
+        (libaom's slowest search, 0), for about 10% larger files at
+        equal perceived quality. Values outside 0-10 are clamped to that
         range, as imagecodecs does.
     color : str or ColorSpec, optional
         Color-encoding spec. Same vocabulary as the JXL codec accepts:
@@ -364,9 +366,9 @@ def encode(data, *, level: int | None = None,
         # slowest search, which took about 50x longer than 6 for about 10%
         # smaller files at equal perceived quality (SSIMULACRA2 and
         # Butteraugli on photographs and microscopy), and libavif's own
-        # avifenc defaults to 6. imagecodecs keeps libavif's default, so
-        # here this package departs from it on purpose. imagecodecs
-        # clamps an out-of-range speed rather than dropping it, as here.
+        # avifenc defaults to 6. imagecodecs 2026.11.11 made the same
+        # change for the same reason. imagecodecs clamps an out-of-range
+        # speed rather than dropping it, as here.
         encoder.speed = 6 if speed is None else max(0, min(10, int(speed)))
         if numthreads is None or numthreads <= 0:
             import os as _os
@@ -620,8 +622,40 @@ cdef int _yuv_to_rgb(const avifImage* image, avifRGBImage* rgb,
     return 0
 
 
-def decode(data, *, numthreads: int | None = None, out=None) -> np.ndarray:
+_DECODE_CODECS = {
+    'auto': AVIF_CODEC_CHOICE_AUTO, 'aom': AVIF_CODEC_CHOICE_AOM,
+    'dav1d': AVIF_CODEC_CHOICE_DAV1D, 'libgav1': AVIF_CODEC_CHOICE_LIBGAV1,
+    'rav1e': AVIF_CODEC_CHOICE_RAV1E, 'svt': AVIF_CODEC_CHOICE_SVT,
+    'avm': AVIF_CODEC_CHOICE_AVM,
+}
+
+
+cdef avifCodecChoice _decode_codec(codec) except? AVIF_CODEC_CHOICE_AUTO:
+    """imagecodecs' ``codec`` for decode: an AVIF.CODEC_CHOICE name
+    (case ignored) or number. A decoder this build lacks, or an
+    encode-only one, fails in avifDecoderRead with "No codec available"."""
+    if codec is None:
+        return AVIF_CODEC_CHOICE_AUTO
+    if isinstance(codec, str):
+        key = codec.lower()
+        if key not in _DECODE_CODECS:
+            raise ValueError(
+                f"unknown AVIF codec {codec!r}; expected one of "
+                f"{sorted(_DECODE_CODECS)}")
+        return _DECODE_CODECS[key]
+    value = int(codec)
+    if value not in _DECODE_CODECS.values():
+        raise ValueError(f"unknown AVIF codec {codec!r}")
+    return <avifCodecChoice> value
+
+
+def decode(data, *, numthreads: int | None = None, out=None,
+           codec=None) -> np.ndarray:
     """Decode AVIF bytes to a numpy array.
+
+    ``codec`` picks the AV1 decoder as imagecodecs' keyword does:
+    ``'dav1d'``, ``'aom'`` or ``'libgav1'`` (or an AVIF.CODEC_CHOICE
+    number); ``None`` lets libavif choose (dav1d in the wheels).
 
     Returns uint8 for 8-bit AVIFs, uint16 for 10/12-bit AVIFs (values in
     the low bits: for 10-bit the array contains values 0..1023, not
@@ -676,6 +710,12 @@ def decode(data, *, numthreads: int | None = None, out=None) -> np.ndarray:
         avifDecoderDestroy(decoder)
         raise AvifError('avifImageCreateEmpty failed')
     decoder.maxThreads = _decode_threads(numthreads)
+    try:
+        decoder.codecChoice = _decode_codec(codec)
+    except BaseException:
+        avifImageDestroy(image)
+        avifDecoderDestroy(decoder)
+        raise
 
     from opencodecs.core.parallel import parallel_call
     try:
@@ -788,7 +828,7 @@ cdef class AvifSequence:
     cdef readonly bint monochrome
     cdef readonly double duration
 
-    def __cinit__(self, data, numthreads: int | None = None):
+    def __cinit__(self, data, numthreads: int | None = None, codec=None):
         cdef const uint8_t[::1] src
         cdef size_t srcsize
         cdef int rc
@@ -807,6 +847,7 @@ cdef class AvifSequence:
         if self._decoder == NULL:
             raise AvifError('avifDecoderCreate failed')
         self._decoder.maxThreads = _decode_threads(numthreads)
+        self._decoder.codecChoice = _decode_codec(codec)
 
         self._default_threads = self._decoder.maxThreads
         if self._source is not None:

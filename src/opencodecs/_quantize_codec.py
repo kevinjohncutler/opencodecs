@@ -42,7 +42,10 @@ float32 and 15 for float64, netCDF-C's NC_QUANTIZE_MAX_FLOAT_NSD and
 NC_QUANTIZE_MAX_DOUBLE_NSD, and 2 for float16. Beyond these the modes
 have no bits left to drop (netCDF-C rejects the value; imagecodecs
 returns the data unchanged or garbled), so they raise ``ValueError``.
-``"scale"`` takes any ``nsd`` from 0, as imagecodecs does.
+``"scale"`` takes ``nsd`` from 0 to 7 for float32 and to 15 for
+float64 (2 for float16), the range imagecodecs 2026.11.11 accepts:
+larger ones put the grid past the mantissa, and ``x * 2**b`` can
+overflow to infinity.
 
 * ``"nsd"``: an opencodecs extension with no imagecodecs or netCDF
   counterpart: each value correctly rounded to ``nsd`` significant
@@ -145,6 +148,22 @@ def _bitround(arr: np.ndarray, keepbits: int) -> np.ndarray:
     sel = _quantizable(out)
     bits[sel] = (bits[sel] + half) & shave        # wraps like C unsigned
     return out
+
+
+def _native_bitround(arr: np.ndarray, keepbits: int) -> bytes | None:
+    """``_bitround(arr, keepbits).tobytes()`` in one native pass, or None
+    when the extension is not built. Same bits: the kernel applies the
+    same masks to the same values (see ``_quantizable``)."""
+    try:
+        from .codecs._bytetools import bitround_encode
+    except ImportError:
+        return None
+    dt = arr.dtype
+    fill = None
+    if dt.itemsize != 2:
+        fill = int(np.array(_NC_FILL, dt).view(f"u{dt.itemsize}"))
+    bits = np.ascontiguousarray(arr).reshape(-1).view(f"u{dt.itemsize}")
+    return bitround_encode(bits, _MANTISSA_BITS[dt] - keepbits, fill)
 
 
 def _bitgroom(arr: np.ndarray, nsd: int) -> np.ndarray:
@@ -337,12 +356,23 @@ def _max_nsd(mode: str, dtype: np.dtype) -> int | None:
     return nsd
 
 
+_SCALE_MAX_NSD = {2: 2, 4: 7, 8: 15}     # by itemsize, as imagecodecs
+
+
 def _check_nsd(mode: str, nsd: int, dtype) -> None:
     """Raise for an ``nsd`` netCDF-C's nc_def_var_quantize would reject
-    (and, for the ``"nsd"`` extension, below one digit)."""
+    (and, for the ``"nsd"`` extension, below one digit), or for a
+    ``"scale"`` ``nsd`` outside imagecodecs' range."""
     if (mode in _NETCDF_MODES or mode == "nsd") and nsd < 1:
         raise ValueError(
             f"quantize {mode}: nsd must be >= 1, got {nsd}")
+    if mode == "scale":
+        top = _SCALE_MAX_NSD[np.dtype(dtype).itemsize]
+        if not 0 <= nsd <= top:
+            raise ValueError(
+                f"quantize scale: nsd must be 0 to {top} for "
+                f"{np.dtype(dtype).name}, got {nsd}")
+        return
     top = _max_nsd(mode, dtype)
     if top is not None and nsd > top:
         what = "bits" if mode == "bitround" else "digits"
@@ -439,6 +469,11 @@ class QuantizeCodec(Codec):
             raise ValueError(f"quantize {resolved}: nsd= is required")
         _check_nsd(resolved, nsd, native)
         work = arr.astype(native, copy=False)
+        if (resolved == "bitround" and arr.dtype.isnative
+                and nsd < _MANTISSA_BITS[native]):
+            fast = _native_bitround(work, nsd)
+            if fast is not None:
+                return _write_dest(fast, dest)
         if resolved == "bitround":
             out = _bitround(work, nsd)
         elif resolved == "bitgroom":

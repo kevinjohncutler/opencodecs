@@ -97,7 +97,7 @@ def _labels(rgb):
     """Map RGB pixels back to palette indices (the fixture palette has
     no duplicate colors among the indices used here)."""
     lut = {tuple(int(c) for c in PAL[i]): i for i in range(256)}
-    rgb = np.asarray(rgb)
+    rgb = np.asarray(rgb)[..., :3]      # RGBA when frame 0 is transparent
     flat = rgb.reshape(-1, 3)
     return np.array([lut[tuple(int(c) for c in px)] for px in flat]
                     ).reshape(rgb.shape[:-1])
@@ -355,26 +355,44 @@ def test_index_by_position():
                                       ic.gif_decode(blob, 1))
 
 
-def test_transparent_first_frame_stays_rgb():
-    """When the first frame uses its transparent index, imagecodecs
-    returns a fourth channel that is 255 everywhere. opencodecs returns
-    RGB; the three color channels agree with the spec and imagecodecs."""
+def test_transparent_first_frame_gives_alpha_like_imagecodecs():
+    """When the first frame uses its transparent index, the frames are
+    RGBA, alpha 0 where the background shows through and 255 where a
+    frame has drawn, as imagecodecs 2026.11.11 returns them; the color
+    channels are unchanged."""
     idx = np.full((H, W), 3)
     idx[0, :3] = 200
     blob = _gif([_gce(1, trans=200) + _image(0, 0, W, H, idx),
                  _gce(0) + _image(1, 1, 2, 2, np.full((2, 2), 7))])
     got = oc.get_codec("gif").decode(blob)
+    assert got.shape == (2, H, W, 4)
     want0 = np.where(idx == 200, BG, idx)
     want1 = want0.copy()
     want1[1:3, 1:3] = 7
-    np.testing.assert_array_equal(_labels(got), _expected([want0, want1]))
-    np.testing.assert_array_equal(_labels(mod.decode(blob, 0)), want0)
+    np.testing.assert_array_equal(_labels(got[..., :3]), _expected([want0, want1]))
+    alpha0 = np.where(idx == 200, 0, 255)
+    np.testing.assert_array_equal(got[0, ..., 3], alpha0)
+    np.testing.assert_array_equal(got[1, ..., 3], alpha0)    # frame 1 draws over opaque
+    one = mod.decode(blob, 0)
+    assert one.shape == (H, W, 4)
+    np.testing.assert_array_equal(_labels(one[..., :3]), want0)
+    with oc.get_codec("gif").open(blob) as r:
+        np.testing.assert_array_equal(r.read(), got)
     ic = _imagecodecs()
     if ic is not None:
-        ref = ic.gif_decode(blob)
-        if ref.shape[-1] == 4:
-            assert (ref[..., 3] == 255).all()
-        np.testing.assert_array_equal(got, ref[..., :3])
+        np.testing.assert_array_equal(got, ic.gif_decode(blob))
+
+
+def test_transparency_index_that_no_pixel_uses_stays_rgb():
+    """A transparent index the first frame never uses leaves the output
+    RGB, as in imagecodecs."""
+    idx = np.full((H, W), 3)
+    blob = _gif([_gce(1, trans=200) + _image(0, 0, W, H, idx)])
+    got = oc.get_codec("gif").decode(blob)
+    assert got.shape == (H, W, 3)
+    ic = _imagecodecs()
+    if ic is not None:
+        np.testing.assert_array_equal(got, ic.gif_decode(blob))
 
 
 def _every_path(blob):

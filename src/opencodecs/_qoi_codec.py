@@ -44,6 +44,7 @@ class QoiCodec(Codec):
         return _qoi_check_signature(head)
 
     def encode(self, arr: np.ndarray, *, dest=None, srgb: bool = True,
+               colorspace=None,
                numthreads: int | None = None, out: Any = None,
                **opts) -> bytes | None:
         """Encode a (H, W, 3) or (H, W, 4) uint8 array as QOI.
@@ -51,9 +52,10 @@ class QoiCodec(Codec):
         ``srgb`` sets the informative header colorspace byte: True (the
         default, for RGB and RGBA alike, as the QOI specification and its
         reference encoder do) writes 0, "sRGB with linear alpha"; False
-        writes 1, "all channels linear". imagecodecs writes 1 for RGBA,
-        so RGBA output differs from imagecodecs in header byte 13 only;
-        the pixel data is identical. ``numthreads``, which the package's
+        writes 1, "all channels linear". ``colorspace``, imagecodecs'
+        name for the same byte (2026.10.10 and later), overrides it: 0
+        or 'srgb', 1 or 'linear'. imagecodecs 2026.11.11 writes 0 by
+        default too, so the bytes are identical. ``numthreads``, which the package's
         other encoders take and ``imagecodecs.qoi_encode`` does not
         define, is accepted and has nothing to do, since QOI encoding is
         single-threaded. ``out``, imagecodecs' output buffer, may be
@@ -65,6 +67,14 @@ class QoiCodec(Codec):
             raise TypeError(
                 f"qoi encode: unexpected option(s) {sorted(opts)}")
         _no_encode_out("qoi", out)
+        if colorspace is not None:
+            names = {"srgb": 0, "linear": 1}
+            cs = (names.get(colorspace.lower()) if isinstance(colorspace, str)
+                  else int(colorspace))
+            if cs not in (0, 1):
+                raise ValueError(f"qoi encode: colorspace must be 0 (sRGB) or "
+                                 f"1 (linear), not {colorspace!r}")
+            srgb = cs == 0
         data = _qoi_encode(arr, srgb=bool(srgb))
         return _write_dest(data, dest)
 

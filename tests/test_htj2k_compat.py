@@ -512,3 +512,41 @@ def test_encode_out_raises():
         oj.encode(a, out=bytearray(1 << 16))
     with pytest.raises(TypeError, match="out"):
         get_codec("htj2k").encode(a, out=bytearray(1 << 16))
+
+
+# ---------------------------------------------------------------------------
+# bitspersample, imagecodecs.htj2k_encode's keyword.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype, bps, shape", [
+    (np.uint16, 12, (37, 53)),
+    (np.uint16, 10, (37, 53, 3)),
+    (np.int16, 12, (37, 53)),
+    (np.uint8, 5, (37, 53)),
+    (np.uint32, 20, (37, 53)),
+])
+def test_htj2k_bitspersample_matches_imagecodecs(dtype, bps, shape):
+    rng = np.random.default_rng(54)
+    if np.dtype(dtype).kind == "i":
+        a = rng.integers(-(1 << (bps - 1)), 1 << (bps - 1), shape).astype(dtype)
+    else:
+        a = rng.integers(0, 1 << bps, shape).astype(dtype)
+    ours = get_codec("htj2k").encode(a, bitspersample=bps)
+    assert ours == bytes(imagecodecs.htj2k_encode(a, bitspersample=bps))
+    assert ours != get_codec("htj2k").encode(a)
+    got = get_codec("htj2k").decode(ours)
+    assert got.dtype == a.dtype
+    np.testing.assert_array_equal(got, a)
+    np.testing.assert_array_equal(imagecodecs.htj2k_decode(ours), a)
+
+
+def test_htj2k_bitspersample_refusals():
+    a = np.full((8, 8), 4096, np.uint16)
+    with pytest.raises(ValueError, match="does not fit"):
+        get_codec("htj2k").encode(a, bitspersample=12)
+    with pytest.raises(ValueError, match="outside"):
+        get_codec("htj2k").encode(a, bitspersample=17)
+    with pytest.raises(ValueError, match="float32"):
+        get_codec("htj2k").encode(np.zeros((8, 8), np.float32),
+                                  bitspersample=16)

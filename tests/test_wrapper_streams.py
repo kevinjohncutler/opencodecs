@@ -113,7 +113,8 @@ def _lookalike():
     a[2:] = a[1] + np.cumsum(steps)
     return a.astype("i4")
 
-# Written by imagecodecs 2026.8.16:
+# Written by imagecodecs 2026.8.16 (the sz3 entries by 2026.11.11, which
+# links SZ3 3.4.0; the 2026.8.16 ones are IC_BLOBS_SZ3_332 below):
 #   rcomp_encode(a) / rcomp_encode(a, nblock=16) ("rcomp_i2_16")
 #   aec_encode(a) / aec_encode(a, blocksize=32, rsi=128)
 #   aec_encode(a, flags=AEC_DATA_PREPROCESS | AEC_PAD_RSI, blocksize=8,
@@ -129,7 +130,8 @@ def _lookalike():
 #   sperr_encode(np.full((5, 7), 2.5, "f4"), 1e-3, "pwe") ("sperr_const_2d")
 #   sperr_encode(np.full((3, 4, 5), -1.25, "f8"), 1e-3, "pwe")
 #              ("sperr_const_3d")
-#   pcodec_encode(a)
+#   pcodec_encode(a) ("pcodec_i2" by 2026.11.11: pcodec 1.1's encoder
+#              chooses differently for it; pcodec_f4 is unchanged)
 #   sz3_encode(a, mode="abs", abs=1e-3)
 #   sperr_encode(a, 1e-3, "pwe")
 #   aec_encode(a & 0xFFF, bitspersample=12) ("aec_i2_12"),
@@ -187,37 +189,25 @@ IC_BLOBS = {
         "7f01000000805fbbe700"
     ),
     "pcodec_i2": (
-        "70636f21030884070401081d0000e1001001010000c01002000600400300001d"
-        "090aaaaaaa4a5555550000"
+        "70636f21030884070401081d000071001001018000400001000300003a1200"
     ),
     "sz3_f4": (
-        "10f342f3000203030101000000000000f00000000000000028b52ffd20f08107"
-        "0000000000f96f4b3ed761c73e698c103fa6a4373fa46a573f1d9a6e3f6f467c"
-        "3f0ee47f3f144e793fb7c7683f9ff94e3f28eb2c3fe6f7033f9183ab3ec38110"
-        "3eba196fbd49d682be0a92e2beb8a21cbfcfbd41bf971f5fbf329c73bf89627e"
-        "bfa5047fbf107c75bf162a62bfe5d345bfb19a21bf56e0edbe8c0f8fbec72aaa"
-        "bd59b1ee3d59829f3e6dfcfc3e4630283fd12d4b3fbc11663f95c9773f89a07f"
-        "3f95467d3fb8d3703ffec65a3f73013c3f22bd153f3201d33e413d643ed5f5ca"
-        "3cb88232be27a3bbbef8440bbffd2a33bf6fec53bf033b6cbfa31e7bbf5cff7f"
-        "bf64ab7abf1d596bbfe5a452bfdc8a31bf210204a63c000000000000000400fc"
-        "a9f1d24d62503fa000000001001000000002"
+        "10f342f3000004039900000000000000b10000000000000028b52ffd20b14504"
+        "00540706000a00200000000100f43f004002fca9f1d24d62503f008000220000"
+        "00a57800001a05681f603de018b81c6057830808280756023619a8990c95cea6"
+        "49a81f6a1d81ba028e07181de0458761b84202823c00073ff27db4a66aaec8c7"
+        "3b7db24eb78b8e63d7b96bfa804d060a00dde09de0d401b4070078c822c18040"
+        "f96018801680f100b0210204a63c000000000000000200fca9f1d24d62503fa0"
+        "00000001001000000002"
     ),
     "sz3_f8": (
-        "10f342f3000203039a01000000000000bc0200000000000028b52ffd60bc0145"
-        "0c00b615493dd0dca63910407271c1d6e294802f13005ad503c3f160ab07be70"
-        "ef80887217ae1ac4a46887a513dda70c229a4c07252c2a558e1cc23281d5bda5"
-        "dc3b0537003400350077b8b1e1f0863564d8c21426a41e6107a6060c169c6003"
-        "05123802507b2ec39edc3c8db01ee99291632788cc1334994e5799d851b5af0b"
-        "2a5aec1a27e7107bf82042e7d62bd6175655c0f0d30f20a024d45cfa0082a403"
-        "02dc0484440adef9e5e215a33861e212931831888fe7c6ce4cea67b3f4a2ac89"
-        "c1f1e6b41e67605c961d92331b56de445bced918283f295c82b6ecb4ec768c4d"
-        "e97cc6f8058c599c223f35564d4634562f2c3f3a86f838e9990174854402f225"
-        "08111e457a808454f142a5154ac2c474d571c6300c735d7e3e5c985d9abfd66a"
-        "66677e4a7efc6e961c30200003aa52c30118415c1c6eec04644801ad803bf00c"
-        "ba06571146bb6553122d6865e1c320699d91167c343a90f5b8465f325d47b430"
-        "452164341dcab144a6ae16058fb252d958be31b337ffb433f0378b548baafd76"
-        "50fe61a0058c0d3c042c22030363013c000000000000000200fca9f1d24d6250"
-        "3fa000000001000600000003"
+        "10f342f300000403a400000000000000c00000000000000028b52ffd20c09d04"
+        "00e407030004000500200000000100f43f004002fca9f1d24d62503f00800028"
+        "0000002d7c00001a15808682580a18f81260282022e222e0ae0e23a17a829827"
+        "255d590a363e220d78721f82787ae07a86a08a07e866220c903c00275f9d6ff3"
+        "3ef618e57450c13e9e6fcf14535e77d91c92f5ad5b77ea02c4202c432a052c42"
+        "0208007bc882c18040f96018801680311878005822030363013c000000000000"
+        "000200fca9f1d24d62503fa000000001000600000003"
     ),
     "sperr_f4_2d": (
         "0020100000000c00000080555599a8b0fead3ffa7e6abc7493583f0bc8050000"
@@ -255,9 +245,9 @@ IC_BLOBS = {
         "a598c5e10a1bd1d17525fd3a5830c45c352d276dd3bb87a0"
     ),
     "aec_i1": (
-        "ff7f90003fa03fe09ff20007f407fc13f3c000fe80ff827e40701fd01ff04fc8"
-        "001e0003fe09f90003fbc07fc13f20007f407ff827e4000fe80fff04fc8001fd"
-        "01ff04e070003fa03fe00000"
+        "ff621fffefe04060fc43fffdfc080c1c43c07fbf810183887ffff7f02030710f"
+        "fffe0004060e21fffeffc080c1c43fffdfc0bff83887fffbf8101f0710ffff7f"
+        "020307e07fffefe040600000"
     ),
     "aec_u1_pad_rsi": (
         "e004a9494949495efcb5292929292bbcd4eb494949495ce7a95d2929292b7d15"
@@ -266,45 +256,34 @@ IC_BLOBS = {
         "0d2929292bf8a4c1087eaa800000"
     ),
     "sz3_f8_unpred": (
-        "10f342f300020303b2010000000000001d0200000000000028b52ffd601d0105"
-        "0d0084164000200000000100f43f004002fca9f1d24d62503f00800000180040"
+        "10f342f30000040331010000000000004d0100000000000028b52ffd604d00fd"
+        "0800f4104000200000000100f43f004002fca9f1d24d62503f00800000180040"
         "8f402c2a352f2bd6bd3f322de83937e3adbfe9b615085750c6bf003e0c9a94e0"
         "efbfc542e0c781fcef3f9cd1c3f5649de53fcdfebfc294f4e63f1d24849c6039"
         "8f40c4551aa243d3ed3f775153afee388f40a99bd51da887cc3f524ff3f59e68"
         "e1bf8d1b7360d463efbf6b672be93aecd83fe45533a29c54eabf24d6d0828432"
         "c5bf21e82ebf1f448f403399e0f581afeebf700532977cbae8bfbcd23d23ff6d"
-        "c93f2e204b04fd478f403f66d0995f65e6bfd0252c526087edbf002100007d0a"
-        "00010003000506070800000b000d0000001112000015161700001a00001d001f"
-        "000002000400100f0a0900000c000e000000141300001c191800001b00001e80"
-        "004d800000b77f00fdaa830000f77f000012fa05800000022a82000003fa7f00"
-        "0038fe7f00277e0000c3010101010100010140000337e63ff0f67873b97a7de7"
-        "9c036a955a6bb4aad36beee71700c76b4550463a0394065a6456e19cd7b09780"
-        "2ab7bde47793bd01f717d5ee9564a0dd6046e0209056333c80116000181ca010"
-        "036d2101074040000000000000000200fca9f1d24d62503fa000000001008000"
-        "000001"
+        "c93f2e204b04fd478f403f66d0995f65e6bfd0252c526087edbf110028001f89"
+        "c480642320d2ef48c8b2a203328550077601808001d9a0804000c0000df073d6"
+        "7f0d175ef863ebb0008aa2ac08528ab022e2bb071000193b5c6f48660d83160c"
+        "0b2101074040000000000000000200fca9f1d24d62503fa00000000100800000"
+        "0001"
     ),
     "sz3_f4_unpred": (
-        "10f342f30002030367020000000000006a0300000000000028b52ffd606a02ad"
-        "1200e6627f4590d84a6bbdfe60c53b358ca2f1b5724cad74bd9ab9887c8eed3d"
-        "018f5f2d02da78d545d87cbdf56d94e4ced2e32c4dcb996d783320ca96201249"
-        "c75ff6ad0547f9f2b03b057b006e005900405f0e55aa39a3160b172d6a31544d"
-        "9963e956a2c9d9c1ec7882fdd038692a97f2c453542dba7dd1ae183e74c9ccc6"
-        "e945942bdb922a25fe785b8362b36ab1888f12c905511b57534da714a78da9a1"
-        "e6b523640d492c48b96388ddd3951e214aae1f9552ca0ca06a2efc3be560c22a"
-        "09dd59de0bd454cbe41fbc2c3f14fd9d9a86aff449484443421082dec12f50f0"
-        "3f8f8067e775fec6e65f811ff00758c61703f3423e13f6553f5b76b528474649"
-        "0cd76a918d09fd20fc51b0281baac913578b4ea8d4d28667a50ca4ab138513cc"
-        "9924d4a59a744a59e565774e29399e5fc65f35837ad534429216c47bf31768eb"
-        "3e8ccdc8df23e3f18d3c17e6afd576eeaff02b63f5fefab6776fdbde02b943aa"
-        "dfc2853faac24fe1a9fca59730e18d3e42d11193d4033d83069fe07b7c826fe0"
-        "7172061e7802bf8001ccd0d43cc0f019fea91a38748ca8eb92fa5a82e7c30ada"
-        "961b4fc84c8bb685a77785a546046baaf4d1813b8978f8e8f2846f5a3d20ac34"
-        "3411a1f65c04e53872b5824c2aaa0067b244b0809165ef97facb48f24972f2ef"
-        "6cfebebccddbfbebe16d9798376afd189c5df163735bb41763db387c238ed88b"
-        "bf012920d08229ab3950908330f88285054ac0e578398680f37a169ead19038c"
-        "19bd30e76b3b5e4099ae7197221d050c5c60141c656934a314f80c9ab13486b6"
-        "bc79620cdb19e359aa1181d4768efb433e107351889936210108969600000000"
-        "0000000200fca9f1d24d62503fa000000001008000000001"
+        "10f342f30000040372010000000000008a0100000000000028b52ffd608a0005"
+        "0b0004159600200000000100f43f004002fca9f1d24d62503f008000002f007a"
+        "4426a0e63ee9106d3e59b1ee3df9c6af3eb88232beba196fbda5047fbf713b7a"
+        "440ee47f3f28eb2c3f05cb7944637fdebec8b6693f4433c33eeb696fbfa6a437"
+        "3f1d9a6e3f75c77944413d643ef8440bbfa31e7bbfe5a452bfd761c73ee5067a"
+        "442b952e3f6df27f3fa90e363f150511bcce307a44fe207a44107c75bfe5d345"
+        "bff96f4b3ee83f7a44fd2a33bf033b6cbf54329b3ea939bcbd4ad97944e41a7a"
+        "444fe17b3f102f563fd6c07944be39603f86eb7944f96b1e3f260028001f0505"
+        "9a1f82c808080db8073e1b8d8c8982496522cb25c423cb558b2a872a22149a16"
+        "8022f82880462184000762220096001502000d66acc659ffe8349f4ddbfd7938"
+        "7befb400f9e367e2d5e7229d2f6003adec4e53402729f2ed7c7038c2a8ab0105"
+        "54558085695558085512ac042a8ab4a90aa2618807100063d080bc2191350c5a"
+        "302c2101089696000000000000000200fca9f1d24d62503fa000000001008000"
+        "000001"
     ),
     "aec_u2_msb": (
         "b000049249402008020080200802c924926008020080200802008035400001ff"
@@ -363,7 +342,7 @@ IC_BLOBS = {
         "002694"
     ),
     "sz3_f4_default": (
-        "10f342f3000203030101000000000000f00000000000000028b52ffd20f08107"
+        "10f342f3000004030101000000000000f00000000000000028b52ffd20f08107"
         "0000000000f96f4b3ed761c73e698c103fa6a4373fa46a573f1d9a6e3f6f467c"
         "3f0ee47f3f144e793fb7c7683f9ff94e3f28eb2c3fe6f7033f9183ab3ec38110"
         "3eba196fbd49d682be0a92e2beb8a21cbfcfbd41bf971f5fbf329c73bf89627e"
@@ -470,12 +449,107 @@ LEGACY_BLOBS = {
 }
 
 IC_DECODED_SHA256 = {
-    "sz3_f4": "d6bddefa6757f3d30a602ac9d6c4fdf305ebe3a032195003b089ee56e57f2f62",
-    "sz3_f8": "1fc14abb8b0205c67635167f809a7700ce52ed13a8c245cfd73b0936fd63712a",
+    "sz3_f4": "fbfd1c3e0f495e88d30dd6590c8fe423e398f782f8d53576745f9e270588b215",
+    "sz3_f8": "030468d09e913a3f1325d1cacb929f6d1499d3be69ffc1e48e9194391f17ee01",
     "sperr_f4_2d": "2ab3ccd76c36d8303f80be26aef19a155562a0b807a76da58da78a3c97895d57",
     "sperr_f8_3d": "372721b2a5fa2ba025d863fe1762d63cc85572c7702c2e7bcf2d104aa34bb13d",
-    "sz3_f8_unpred": "2d9dd9351a619cb326065fb9225392cf288dd680301e722afa7c0bd251557d21",
+    "sz3_f8_unpred": "7501a09f874d3d20267b8321c9308933d5c9ee2ba7e7b65f3bd7e686703af503",
+    "sz3_f4_unpred": "91498f67176a2f3979a59a0d0854fdb4901d8f3034b9c9cc144ee730b93b8a14",
+}
+
+
+# The same SZ3 fixtures as written by imagecodecs 2026.8.16, which linked
+# SZ3 3.3.2. SZ3 3.4 reads data versions 3.3.2 and later, so these must
+# still decode, to the values imagecodecs 2026.8.16 decoded them to.
+IC_BLOBS_SZ3_332 = {
+    "sz3_f4": (
+        "10f342f3000203030101000000000000f00000000000000028b52ffd20f08107"
+        "0000000000f96f4b3ed761c73e698c103fa6a4373fa46a573f1d9a6e3f6f467c"
+        "3f0ee47f3f144e793fb7c7683f9ff94e3f28eb2c3fe6f7033f9183ab3ec38110"
+        "3eba196fbd49d682be0a92e2beb8a21cbfcfbd41bf971f5fbf329c73bf89627e"
+        "bfa5047fbf107c75bf162a62bfe5d345bfb19a21bf56e0edbe8c0f8fbec72aaa"
+        "bd59b1ee3d59829f3e6dfcfc3e4630283fd12d4b3fbc11663f95c9773f89a07f"
+        "3f95467d3fb8d3703ffec65a3f73013c3f22bd153f3201d33e413d643ed5f5ca"
+        "3cb88232be27a3bbbef8440bbffd2a33bf6fec53bf033b6cbfa31e7bbf5cff7f"
+        "bf64ab7abf1d596bbfe5a452bfdc8a31bf210204a63c000000000000000400fc"
+        "a9f1d24d62503fa000000001001000000002"
+    ),
+    "sz3_f8": (
+        "10f342f3000203039a01000000000000bc0200000000000028b52ffd60bc0145"
+        "0c00b615493dd0dca63910407271c1d6e294802f13005ad503c3f160ab07be70"
+        "ef80887217ae1ac4a46887a513dda70c229a4c07252c2a558e1cc23281d5bda5"
+        "dc3b0537003400350077b8b1e1f0863564d8c21426a41e6107a6060c169c6003"
+        "05123802507b2ec39edc3c8db01ee99291632788cc1334994e5799d851b5af0b"
+        "2a5aec1a27e7107bf82042e7d62bd6175655c0f0d30f20a024d45cfa0082a403"
+        "02dc0484440adef9e5e215a33861e212931831888fe7c6ce4cea67b3f4a2ac89"
+        "c1f1e6b41e67605c961d92331b56de445bced918283f295c82b6ecb4ec768c4d"
+        "e97cc6f8058c599c223f35564d4634562f2c3f3a86f838e9990174854402f225"
+        "08111e457a808454f142a5154ac2c474d571c6300c735d7e3e5c985d9abfd66a"
+        "66677e4a7efc6e961c30200003aa52c30118415c1c6eec04644801ad803bf00c"
+        "ba06571146bb6553122d6865e1c320699d91167c343a90f5b8465f325d47b430"
+        "452164341dcab144a6ae16058fb252d958be31b337ffb433f0378b548baafd76"
+        "50fe61a0058c0d3c042c22030363013c000000000000000200fca9f1d24d6250"
+        "3fa000000001000600000003"
+    ),
+    "sz3_f4_unpred": (
+        "10f342f30002030367020000000000006a0300000000000028b52ffd606a02ad"
+        "1200e6627f4590d84a6bbdfe60c53b358ca2f1b5724cad74bd9ab9887c8eed3d"
+        "018f5f2d02da78d545d87cbdf56d94e4ced2e32c4dcb996d783320ca96201249"
+        "c75ff6ad0547f9f2b03b057b006e005900405f0e55aa39a3160b172d6a31544d"
+        "9963e956a2c9d9c1ec7882fdd038692a97f2c453542dba7dd1ae183e74c9ccc6"
+        "e945942bdb922a25fe785b8362b36ab1888f12c905511b57534da714a78da9a1"
+        "e6b523640d492c48b96388ddd3951e214aae1f9552ca0ca06a2efc3be560c22a"
+        "09dd59de0bd454cbe41fbc2c3f14fd9d9a86aff449484443421082dec12f50f0"
+        "3f8f8067e775fec6e65f811ff00758c61703f3423e13f6553f5b76b528474649"
+        "0cd76a918d09fd20fc51b0281baac913578b4ea8d4d28667a50ca4ab138513cc"
+        "9924d4a59a744a59e565774e29399e5fc65f35837ad534429216c47bf31768eb"
+        "3e8ccdc8df23e3f18d3c17e6afd576eeaff02b63f5fefab6776fdbde02b943aa"
+        "dfc2853faac24fe1a9fca59730e18d3e42d11193d4033d83069fe07b7c826fe0"
+        "7172061e7802bf8001ccd0d43cc0f019fea91a38748ca8eb92fa5a82e7c30ada"
+        "961b4fc84c8bb685a77785a546046baaf4d1813b8978f8e8f2846f5a3d20ac34"
+        "3411a1f65c04e53872b5824c2aaa0067b244b0809165ef97facb48f24972f2ef"
+        "6cfebebccddbfbebe16d9798376afd189c5df163735bb41763db387c238ed88b"
+        "bf012920d08229ab3950908330f88285054ac0e578398680f37a169ead19038c"
+        "19bd30e76b3b5e4099ae7197221d050c5c60141c656934a314f80c9ab13486b6"
+        "bc79620cdb19e359aa1181d4768efb433e107351889936210108969600000000"
+        "0000000200fca9f1d24d62503fa000000001008000000001"
+    ),
+    "sz3_f8_unpred": (
+        "10f342f300020303b2010000000000001d0200000000000028b52ffd601d0105"
+        "0d0084164000200000000100f43f004002fca9f1d24d62503f00800000180040"
+        "8f402c2a352f2bd6bd3f322de83937e3adbfe9b615085750c6bf003e0c9a94e0"
+        "efbfc542e0c781fcef3f9cd1c3f5649de53fcdfebfc294f4e63f1d24849c6039"
+        "8f40c4551aa243d3ed3f775153afee388f40a99bd51da887cc3f524ff3f59e68"
+        "e1bf8d1b7360d463efbf6b672be93aecd83fe45533a29c54eabf24d6d0828432"
+        "c5bf21e82ebf1f448f403399e0f581afeebf700532977cbae8bfbcd23d23ff6d"
+        "c93f2e204b04fd478f403f66d0995f65e6bfd0252c526087edbf002100007d0a"
+        "00010003000506070800000b000d0000001112000015161700001a00001d001f"
+        "000002000400100f0a0900000c000e000000141300001c191800001b00001e80"
+        "004d800000b77f00fdaa830000f77f000012fa05800000022a82000003fa7f00"
+        "0038fe7f00277e0000c3010101010100010140000337e63ff0f67873b97a7de7"
+        "9c036a955a6bb4aad36beee71700c76b4550463a0394065a6456e19cd7b09780"
+        "2ab7bde47793bd01f717d5ee9564a0dd6046e0209056333c80116000181ca010"
+        "036d2101074040000000000000000200fca9f1d24d62503fa000000001008000"
+        "000001"
+    ),
+    "sz3_f4_default": (
+        "10f342f3000203030101000000000000f00000000000000028b52ffd20f08107"
+        "0000000000f96f4b3ed761c73e698c103fa6a4373fa46a573f1d9a6e3f6f467c"
+        "3f0ee47f3f144e793fb7c7683f9ff94e3f28eb2c3fe6f7033f9183ab3ec38110"
+        "3eba196fbd49d682be0a92e2beb8a21cbfcfbd41bf971f5fbf329c73bf89627e"
+        "bfa5047fbf107c75bf162a62bfe5d345bfb19a21bf56e0edbe8c0f8fbec72aaa"
+        "bd59b1ee3d59829f3e6dfcfc3e4630283fd12d4b3fbc11663f95c9773f89a07f"
+        "3f95467d3fb8d3703ffec65a3f73013c3f22bd153f3201d33e413d643ed5f5ca"
+        "3cb88232be27a3bbbef8440bbffd2a33bf6fec53bf033b6cbfa31e7bbf5cff7f"
+        "bf64ab7abf1d596bbfe5a452bfdc8a31bf210204a63c00000000000000040000"
+        "00000000000000a000000001001000000002"
+    ),
+}
+IC_DECODED_SHA256_SZ3_332 = {
+    "sz3_f4": "d6bddefa6757f3d30a602ac9d6c4fdf305ebe3a032195003b089ee56e57f2f62",
+    "sz3_f8": "1fc14abb8b0205c67635167f809a7700ce52ed13a8c245cfd73b0936fd63712a",
     "sz3_f4_unpred": "d04038cd1c19340f149eb321fa213a796f6fa1a26984e0507e45cfc36426571d",
+    "sz3_f8_unpred": "2d9dd9351a619cb326065fb9225392cf288dd680301e722afa7c0bd251557d21",
 }
 
 # Written by SZ3 3.3.2's C++ API, SZ_compress<T>(conf, data, size), with
@@ -903,10 +977,15 @@ def test_aec_big_endian_signed_array_keeps_the_signed_flag():
         be)
 
 
-def test_aec_int8_is_coded_as_imagecodecs_codes_it():
-    """imagecodecs codes int8 without the signed flag. Writing the same
-    and reading int8 the same way makes the bytes equal and lets its
-    int8 streams decode right with dtype='i1'."""
+# imagecodecs 2026.8.16's aec_encode of ARRAYS["aec_i1"], coded as unsigned
+# bytes, which it (and opencodecs 0.7.2 and earlier) did for int8.
+AEC_I1_UNSIGNED_2026_8 = "ff7f90003fa03fe09ff20007f407fc13f3c000fe80ff827e40701fd01ff04fc8001e0003fe09f90003fbc07fc13f20007f407ff827e4000fe80fff04fc8001fd01ff04e070003fa03fe00000"
+
+
+def test_aec_int8_is_coded_signed_as_imagecodecs_codes_it():
+    """imagecodecs 2026.11.11 sets the signed flag for int8, as for every
+    signed type (before, it coded int8 as unsigned bytes and so did this).
+    The bytes are equal and its int8 streams decode with dtype='i1'."""
     _need("aec")
     a = ARRAYS["aec_i1"]()
     ref = _blob(IC_BLOBS, "aec_i1")
@@ -916,14 +995,19 @@ def test_aec_int8_is_coded_as_imagecodecs_codes_it():
     out = np.empty_like(a)
     c.decode(ref, out=out)
     np.testing.assert_array_equal(out, a)
-    # Signed coding is still there when asked for.
-    signed = c.encode(a, signed=True)
-    assert bytes(signed) != ref
+    # Unsigned coding, what older writers produced, when asked for.
+    old = bytes.fromhex(AEC_I1_UNSIGNED_2026_8)
+    assert bytes(c.encode(a, signed=False)) == old
     np.testing.assert_array_equal(
-        c.decode(signed, signed=True, dtype="i1", shape=a.shape), a)
-    # Negative samples narrower than 8 bits need it.
+        c.decode(old, signed=False, dtype="i1", shape=a.shape), a)
+    # Negative samples narrower than 8 bits code signed by default now;
+    # coding them unsigned is refused, since it would lose the sign.
+    small = np.array([-3, 2] * 8, "i1")
+    np.testing.assert_array_equal(
+        c.decode(c.encode(small, bits_per_sample=4), bits_per_sample=4,
+                 dtype="i1", shape=small.shape), small)
     with pytest.raises(ValueError, match="signed=True"):
-        c.encode(np.array([-3, 2] * 8, "i1"), bits_per_sample=4)
+        c.encode(small, bits_per_sample=4, signed=False)
 
 
 def test_aec_pad_rsi_decodes_and_encodes_only_where_libaec_can():
@@ -1211,10 +1295,30 @@ def test_sz3_unsupported_requests_raise_in_process():
 def test_sz3_reads_legacy_blobs():
     _need("sz3")
     old = _blob(LEGACY_BLOBS, "sz3_f4")
-    assert old[:4] == b"SZ3O" and old[48:] == _blob(IC_BLOBS, "sz3_f4")
+    assert old[:4] == b"SZ3O" and old[48:] == _blob(IC_BLOBS_SZ3_332, "sz3_f4")
     back = oc.get_codec("sz3").decode(old)
     assert back.shape == (6, 10) and back.dtype == np.float32
-    assert _sha(back) == IC_DECODED_SHA256["sz3_f4"]
+    assert _sha(back) == IC_DECODED_SHA256_SZ3_332["sz3_f4"]
+
+
+@pytest.mark.parametrize("key", sorted(IC_BLOBS_SZ3_332))
+def test_sz3_reads_streams_written_by_sz3_332(key):
+    """SZ3 3.4 reads data versions from 3.3.2 on, so streams from
+    imagecodecs 2026.8.16 and earlier opencodecs releases still decode.
+    Its values are not always the ones SZ3 3.3.2 decoded (measured: the
+    float64 streams differ), but every one is within the stream's error
+    bound, 1e-3 for these."""
+    _need("sz3")
+    from opencodecs.codecs import _sz3
+    a = ARRAYS[key]()
+    back = oc.get_codec("sz3").decode(_blob(IC_BLOBS_SZ3_332, key), dtype=a.dtype)
+    assert back.shape == a.shape
+    if key == "sz3_f4_default":
+        np.testing.assert_array_equal(back, a)        # the lossless default
+    elif _sz3.library_data_version() < 0x03040000:
+        assert _sha(back) == IC_DECODED_SHA256_SZ3_332[key]
+    else:
+        assert float(np.abs(back.astype("f8") - a.astype("f8")).max()) <= 1e-3
 
 
 @pytest.mark.parametrize("key", ["sz3_f4_unpred", "sz3_f8_unpred"])
@@ -1225,7 +1329,15 @@ def test_sz3_reads_streams_with_unpredictable_values(key):
     a = ARRAYS[key]()
     ref = _blob(IC_BLOBS, key)
     c = oc.get_codec("sz3")
-    assert bytes(c.encode(a, mode="abs", abs=1e-3)) == ref
+    ours = bytes(c.encode(a, mode="abs", abs=1e-3))
+    if ours != ref:
+        # SZ3 3.4's float64 output depends on the platform: these fixtures
+        # come from arm64, and on x86-64 opencodecs and imagecodecs write
+        # the same bytes as each other but not as arm64 (measured).
+        ic = pytest.importorskip("imagecodecs")
+        assert ours == bytes(ic.sz3_encode(a, mode="abs", abs=1e-3))
+        assert float(np.abs(c.decode(ours, dtype=a.dtype) - a).max()) <= 1e-3
+        return
     back = c.decode(ref, dtype=a.dtype)
     assert _sha(back) == IC_DECODED_SHA256[key]
 
@@ -1239,6 +1351,13 @@ def test_sz3_reads_cpp_api_layouts(key, eb):
     dt = key[-2:]
     ref = _blob(SZ3_CPP_BLOBS, key)
     a = _cpp_data(dt)
+    from opencodecs.codecs import _sz3
+    if key == "nopred_f8" and _sz3.library_data_version() >= 0x03040000:
+        # SZ3 3.4 refuses 3.3.2 ALGO_NOPRED streams; the refusal is an
+        # error naming the cause, not a NULL or a crash.
+        with pytest.raises(RuntimeError, match="ALGO_NOPRED"):
+            oc.get_codec("sz3").decode(ref, dtype=dt)
+        return
     back = oc.get_codec("sz3").decode(ref, dtype=dt)
     assert back.shape == a.shape and back.dtype == a.dtype
     assert float(np.abs(back.astype("f8") - a.astype("f8")).max()) <= eb
@@ -1297,10 +1416,25 @@ def test_sz3_wrong_dtype_and_damage_raise_instead_of_ending_the_process(tmp_path
     assert r.returncode == 0, (r.returncode, r.stderr[-2000:])
     import ast
     results = ast.literal_eval(r.stdout.strip().splitlines()[-1])
+    from opencodecs.codecs import _sz3
+    sz34 = _sz3.library_data_version() >= 0x03040000
     for key in ("sz3_f8_unpred", "sz3_f4_unpred", "regression_f4",
                 "composed_f8", "nopred_f8", "regression_only_f4", "sz3_f4"):
-        assert results[key].startswith("ValueError: sz3 decode: the stream holds"), (
-            key, results[key])
+        if sz34 and key == "nopred_f8":
+            assert "ALGO_NOPRED" in results[key], (key, results[key])
+        elif sz34 and key.startswith("sz3_"):
+            # SZ3 3.4.0 streams: their payload layout is not one
+            # check_payload knows, so the wrong type is not named, but SZ3
+            # 3.4 validates the stream itself and its C API returns NULL
+            # instead of ending the process. "sz3_f4" stores no
+            # unpredictable values, so it records no type and decodes
+            # either way, within its error bound (measured 1.9e-7 apart).
+            allowed = ("ValueError", "RuntimeError") + (
+                ("decoded",) if key == "sz3_f4" else ())
+            assert results[key].startswith(allowed), (key, results[key])
+        else:
+            assert results[key].startswith(
+                "ValueError: sz3 decode: the stream holds"), (key, results[key])
     for key in ("inflated size", "damaged zstd frame", "legacy wrong type"):
         assert results[key].startswith("RuntimeError"), (key, results[key])
 
@@ -1845,9 +1979,12 @@ _IC_SIDE = textwrap.dedent("""
             decoded[key] = ic.rcomp_decode(ours[key], a.shape, a.dtype, **kw)
         elif codec == "aec":
             theirs[key] = bytes(ic.aec_encode(a, **kw))
-            # imagecodecs encodes int8 unsigned but sets the signed
-            # flag when decoding into int8; decode its bytes as uint8.
-            out = np.empty(a.shape, "u1") if a.dtype == np.int8 else np.empty_like(a)
+            # imagecodecs before 2026.11.11 encoded int8 unsigned but set
+            # the signed flag when decoding into int8, so its bytes were
+            # decoded as uint8; since then it codes int8 signed.
+            old = tuple(int(v) for v in ic.__version__.split(".")[:3]) < (2026, 11, 11)
+            out = (np.empty(a.shape, "u1") if old and a.dtype == np.int8
+                   else np.empty_like(a))
             decoded[key] = ic.aec_decode(ours[key], out=out, **kw).view(a.dtype)
         elif codec == "pcodec":
             theirs[key] = bytes(ic.pcodec_encode(a))
@@ -1963,7 +2100,15 @@ def test_live_exchange_with_imagecodecs(tmp_path):
                 if float(np.abs(got.astype("f8") - a.astype("f8")).max()) > 1.01e-3:
                     problems.append(f"{key}: error bound exceeded")
         else:
-            if mine.shape != a.shape or not np.array_equal(mine, other):
+            # SPERR's float64 decodes of one stream differ by a few ulps
+            # between builds (3e-15 measured on x86-64); float32 match.
+            same = (np.allclose(
+                        mine, other, rtol=0,
+                        atol=256 * np.finfo(np.float64).eps
+                        * max(1.0, float(np.abs(other).max())))
+                    if codec == "sperr" and a.dtype == np.float64
+                    else np.array_equal(mine, other))
+            if mine.shape != a.shape or not same:
                 problems.append(f"{key}: decodes of one stream differ")
             if float(np.abs(mine.astype("f8") - a.astype("f8")).max()) > 1.01e-3:
                 problems.append(f"{key}: error bound exceeded")

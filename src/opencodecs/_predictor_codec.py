@@ -203,6 +203,26 @@ def _predict(arr, axis, dist, ufunc, label):
     return out.view(native).astype(arr.dtype, copy=False)
 
 
+def _native_predict(arr, axis, dist, use_xor, label):
+    """``_predict(...).tobytes()`` from one native pass written straight
+    into the bytes, or None where that path does not apply (non-native
+    byte order, a non-contiguous array, another axis, an empty array, or
+    the extension not built)."""
+    if not (arr.ndim and arr.size and arr.dtype.isnative
+            and arr.flags.c_contiguous):
+        return None
+    _check_predictor_dtype(arr.dtype, label)
+    _check_distance(dist, label)
+    if _check_axis(arr, axis, label) != arr.ndim - 1:
+        return None
+    try:
+        from .codecs._bytetools import predict_encode
+    except ImportError:
+        return None
+    bits = arr.view(_bits_dtype(arr.dtype)).reshape(-1, arr.shape[-1])
+    return predict_encode(bits, dist, use_xor)
+
+
 def _unpredict(arr, axis, dist, kernel, ufunc, label):
     """Decode into a new array of ``arr``'s dtype (byte order preserved)."""
     _check_predictor_dtype(arr.dtype, label)
@@ -294,6 +314,11 @@ class _RunningPredictor(Codec):
         """
         reject_unknown(f"{self.name} encode", opts)
         arr = as_input_array(data)
+        fast = _native_predict(arr, axis, dist,
+                               self._encode_ufunc is np.bitwise_xor,
+                               f"{self.name} encode")
+        if fast is not None:
+            return _write_dest(fast, dest)
         result = _predict(arr, axis, dist, self._encode_ufunc,
                           f"{self.name} encode")
         return _write_dest(result.tobytes(), dest)

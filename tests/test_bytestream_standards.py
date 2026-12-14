@@ -449,24 +449,97 @@ _blosc2 = pytest.importorskip("opencodecs.codecs._blosc2")
 U16 = (np.arange(40000, dtype=np.uint16) * 7 % 1000).astype(np.uint16)
 
 
+def _last_slot(shuffle):
+    """imagecodecs 2026.11.11's filters= for an old-style shuffle= value.
+
+    Before 2026.11.11 imagecodecs (and our shuffle=) put the one filter
+    in c-blosc2's last filter slot; its filters= now fills the slots in
+    order, as python-blosc2 does.
+    """
+    return [0, 0, 0, 0, 0, _blosc2.shuffle_code(shuffle)]
+
+
 @pytest.mark.parametrize("shuffle", [None, True, False, 0, 1, 2, "noshuffle",
                                      "shuffle", "bitshuffle"])
-# lz4 is left out of the byte comparison: imagecodecs 2026.8 bundles
-# c-blosc2 3.x, whose shuffled lz4 blocks differ from 2.x's at some levels.
-# Both decode either way (test_blosc2_lz4_cross_decodes).
+# lz4 is left out of the byte comparison: c-blosc2 releases have written
+# different shuffled lz4 blocks at some levels. Both decode either way
+# (test_blosc2_lz4_cross_decodes).
 @pytest.mark.parametrize("compressor,level", [("zstd", 1), ("zstd", 9),
                                               ("blosclz", 9)])
 def test_blosc2_chunks_equal_imagecodecs(shuffle, compressor, level):
     ic = _ic()
+    theirs = ic.blosc2_encode(U16, codec=compressor, level=level,
+                              filters=_last_slot(shuffle))
+    if compressor == "blosclz" and _blosc2.version() != ic.blosc2_version():
+        # c-blosc2's BloscLZ encoder changed between 3.6 and 3.9 at level 9,
+        # so the bytes match only between equal releases; both still decode.
+        mine = _blosc2.encode(U16.tobytes(), typesize=2, shuffle=shuffle,
+                              compressor=compressor, level=level)
+        assert ic.blosc2_decode(mine) == U16.tobytes()
+        assert _blosc2.decode(theirs) == U16.tobytes()
+        return
     mine = _blosc2.encode(U16.tobytes(), typesize=2, shuffle=shuffle,
                           compressor=compressor, level=level)
-    theirs = ic.blosc2_encode(U16, shuffle=shuffle, compressor=compressor,
-                              level=level)
     assert mine == theirs
+    assert _blosc2.encode(U16.tobytes(), typesize=2, codec=compressor,
+                          level=level, filters=_last_slot(shuffle)) == theirs
     assert ic.blosc2_decode(mine) == U16.tobytes()
     codec = oc.get_codec("blosc2")
     assert codec.encode(U16, shuffle=shuffle, compressor=compressor,
                         level=level) == theirs
+    assert codec.encode(U16, codec=compressor, level=level,
+                        filters=_last_slot(shuffle)) == theirs
+
+
+@pytest.mark.parametrize("filters,meta", [
+    (None, None),
+    (["shuffle"], None),
+    (["bitshuffle"], None),
+    (["delta", "shuffle"], None),
+    (["shuffle", "bytedelta"], None),
+    (["trunc_prec", "shuffle"], [10, 0]),
+    ([], None),
+])
+def test_blosc2_filter_pipeline_equals_imagecodecs(filters, meta):
+    """python-blosc2's filters= / filters_meta=, as imagecodecs 2026.11.11
+    takes them: applied in order from the first slot."""
+    ic = _ic()
+    data = np.linspace(0, 1, 20000, dtype=np.float32)
+    theirs = ic.blosc2_encode(data, filters=filters, filters_meta=meta,
+                              numthreads=1)
+    mine = _blosc2.encode(data, filters=filters, filters_meta=meta)
+    assert mine == theirs
+    if filters and "trunc_prec" in filters:
+        assert len(_blosc2.decode(mine)) == data.nbytes
+    else:
+        assert _blosc2.decode(mine) == data.tobytes()
+    assert ic.blosc2_decode(mine) == _blosc2.decode(mine)
+
+
+def test_blosc2_bytedelta_without_a_shuffle_fails_cleanly():
+    """Bytedelta is meant to follow a shuffle. c-blosc2 3.9.2 refuses it
+    alone on arm64 and runs it on x86-64; either way the result is an
+    exact round trip or an error that names the pipeline, never a
+    corrupt chunk."""
+    data = np.linspace(0, 1, 20000, dtype=np.float32)
+    for filters in (["bytedelta"], ["bytedelta", "shuffle"]):
+        try:
+            chunk = _blosc2.encode(data, filters=filters)
+        except RuntimeError as exc:
+            assert "filter pipeline" in str(exc)
+        else:
+            assert _blosc2.decode(chunk) == data.tobytes()
+
+
+def test_blosc2_rejects_mixed_filter_spellings():
+    with pytest.raises(ValueError, match="filters= or shuffle="):
+        _blosc2.encode(U16, filters=["shuffle"], shuffle=True)
+    with pytest.raises(ValueError, match="different codecs"):
+        _blosc2.encode(U16, codec="zstd", compressor="lz4")
+    with pytest.raises(TypeError, match="sequence"):
+        _blosc2.encode(U16, filters="shuffle")
+    with pytest.raises(ValueError, match="at most 6"):
+        _blosc2.encode(U16, filters=["shuffle"] * 7)
 
 
 @pytest.mark.parametrize("shuffle", [None, "noshuffle", "bitshuffle"])
@@ -474,11 +547,10 @@ def test_blosc2_chunks_equal_imagecodecs(shuffle, compressor, level):
 def test_blosc2_lz4_cross_decodes(shuffle, level):
     ic = _ic()
     mine = _blosc2.encode(U16, compressor="lz4", level=level, shuffle=shuffle)
-    theirs = ic.blosc2_encode(U16, compressor="lz4", level=level,
-                              shuffle=shuffle)
+    theirs = ic.blosc2_encode(U16, codec="lz4", level=level,
+                              filters=_last_slot(shuffle))
     assert ic.blosc2_decode(mine) == U16.tobytes()
     assert _blosc2.decode(theirs) == U16.tobytes()
-    assert mine[21] == theirs[21]                    # same filter code
 
 
 @pytest.mark.parametrize("splitmode", [None, 1, 2, 3, 4, "always", "never",
@@ -760,13 +832,17 @@ def test_ndarray_out_returns_an_ndarray_like_imagecodecs(name):
     npbuf = np.zeros(room, np.uint8)
     got = codec.encode(B, out=npbuf)
     assert _prefix_of(got, npbuf, len(want)) and got.tobytes() == want
+    # An exactly filled ndarray gives a uint8 view of it (imagecodecs
+    # 2026.11.11 returns a view, not the array itself).
     exact = np.zeros(len(want), np.uint8)
-    assert codec.encode(B, out=exact) is exact and exact.tobytes() == want
+    got = codec.encode(B, out=exact)
+    assert _prefix_of(got, exact, len(want)) and exact.tobytes() == want
     npbuf = np.zeros(len(B) + 9, np.uint8)
     got = codec.decode(want, out=npbuf)
     assert _prefix_of(got, npbuf, len(B)) and got.tobytes() == B
     exact = np.zeros(len(B), np.uint8)
-    assert codec.decode(want, out=exact) is exact and exact.tobytes() == B
+    got = codec.decode(want, out=exact)
+    assert _prefix_of(got, exact, len(B)) and exact.tobytes() == B
     # bytearray and memoryview destinations still return a memoryview.
     for buf in (bytearray(len(B) + 9), memoryview(bytearray(len(B) + 9))):
         got = codec.decode(want, out=buf)
@@ -840,10 +916,9 @@ def _blosc2_inputs():
 def test_blosc2_default_typesize_matches_imagecodecs(key):
     """The default typesize, and so the chunk, is imagecodecs' for every input.
 
-    imagecodecs 2026.8.16 writes 8 for a flat run of unsigned bytes
-    (bytes, bytearray, a contiguous 1-D uint8 or bool array) and the
-    buffer's item size otherwise: 1 for a 2-D uint8, an int8 or a
-    strided array.
+    imagecodecs 2026.11.11 writes the buffer's item size, except 8 for
+    any 1-byte item size (2026.8.16 wrote 1 for a 2-D uint8, an int8 or a
+    strided array).
     """
     ic = _ic()
     data = _blosc2_inputs()[key]
@@ -873,37 +948,51 @@ def test_blosc2_native_typesize_from_a_typed_buffer(dtype):
 # ---------------------------------------------------------------------------
 
 
+def _assert_prefix_view(result, out, nbytes):
+    """imagecodecs 2026.11.11's decode ``out=`` result: a view of ``out``.
+
+    An exactly filled bytearray comes back as itself, an ndarray of any
+    dtype as a one-dimensional uint8 view of the prefix, and any other
+    buffer as a byte memoryview of the prefix.
+    """
+    base = np.frombuffer(memoryview(out).cast("B"), np.uint8)
+    if isinstance(out, np.ndarray):
+        assert isinstance(result, np.ndarray) and result.dtype == np.uint8
+        assert result.shape == (nbytes,)
+    elif type(out) is bytearray and len(out) == nbytes:
+        assert result is out
+    else:
+        assert isinstance(result, memoryview) and result.nbytes == nbytes
+    assert np.frombuffer(result, np.uint8).ctypes.data == base.ctypes.data
+
+
 @pytest.mark.parametrize("name", list(_OUT_CODECS))
 def test_decode_out_follows_imagecodecs(name):
-    """``out=bytearray`` gives a new bytearray; an exact fill gives ``out``.
+    """``out=bytearray`` gives a new bytearray; a buffer gives a view of it.
 
     imagecodecs' own decoder is checked first, then ours is held to it,
-    for a bytearray, a memoryview and an ndarray destination.
+    for exact and larger bytearray, memoryview and ndarray destinations,
+    and a uint16 ndarray, which imagecodecs 2026.11.11 also accepts.
     """
     ic = _ic()
     codec = oc.get_codec(name)
     want = codec.encode(B)
     icdec = (getattr(ic, _DECODE_IC[name] + "_decode")
              if _DECODE_IC[name] is not None else None)
-    if icdec is not None:
-        got = icdec(want, out=bytearray)
+
+    def destinations():
+        return (bytearray(len(B)), memoryview(bytearray(len(B))),
+                np.zeros(len(B), np.uint8), bytearray(len(B) + 9),
+                memoryview(bytearray(len(B) + 9)), np.zeros(len(B) + 9, np.uint8),
+                np.zeros(len(B) // 2, np.uint16))
+
+    for dec in ([icdec] if icdec is not None else []) + [codec.decode]:
+        got = dec(want, out=bytearray)
         assert type(got) is bytearray and got == B
-        for exact in (bytearray(len(B)), memoryview(bytearray(len(B))),
-                      np.zeros(len(B), np.uint8)):
-            assert icdec(want, out=exact) is exact
-    got = codec.decode(want, out=bytearray)
-    assert type(got) is bytearray and got == B
-    for exact in (bytearray(len(B)), memoryview(bytearray(len(B))),
-                  np.zeros(len(B), np.uint8)):
-        assert codec.decode(want, out=exact) is exact
-        assert bytes(exact) == B
-    # A larger bytearray or memoryview still returns a memoryview of the
-    # written prefix, as imagecodecs does.
-    roomy = bytearray(len(B) + 9)
-    got = codec.decode(want, out=roomy)
-    assert isinstance(got, memoryview) and bytes(got) == B
-    if icdec is not None:
-        assert isinstance(icdec(want, out=bytearray(len(B) + 9)), memoryview)
+        for out in destinations():
+            got = dec(want, out=out)
+            _assert_prefix_view(got, out, len(B))
+            assert bytes(got) == B
 
 
 def test_deflate_raw_decode_out_bytearray_type():
@@ -1001,3 +1090,16 @@ def test_gzip_encodes_when_the_deflate_extension_is_missing(tmp_path):
                        text=True, timeout=300)
     assert r.returncode == 0, r.stderr[-2000:]
     assert r.stdout.strip().endswith("ok")
+
+
+@pytest.mark.parametrize("contentsize", [None, True, False])
+def test_lz4_contentsize_equals_imagecodecs(contentsize):
+    """imagecodecs 2026.10.10 added contentsize= to lz4f_encode; without
+    it the decoder grows its output as it goes."""
+    ic = _ic()
+    data = (A + B) * 50
+    ours = oc.get_codec("lz4").encode(data, contentsize=contentsize)
+    kw = {} if contentsize is None else {"contentsize": contentsize}
+    assert ours == bytes(ic.lz4f_encode(data, **kw))
+    assert oc.get_codec("lz4").decode(ours) == data
+    assert bytes(ic.lz4f_decode(ours)) == data

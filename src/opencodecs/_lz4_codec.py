@@ -47,6 +47,7 @@ class Lz4Codec(Codec):
                blocksizeid: int | None = None,
                contentchecksum: bool | None = None,
                blockchecksum: bool | None = None,
+               contentsize: bool | None = None,
                out=None) -> bytes | None:
         """Encode one LZ4 frame; the keywords are imagecodecs.lz4f_encode's
         (see ``opencodecs.codecs._lz4.encode``)."""
@@ -54,7 +55,8 @@ class Lz4Codec(Codec):
             data = data.tobytes()
         compressed = _lz4_encode(
             data, level=level, blocksizeid=blocksizeid,
-            contentchecksum=contentchecksum, blockchecksum=blockchecksum)
+            contentchecksum=contentchecksum, blockchecksum=blockchecksum,
+            contentsize=contentsize)
         return encoded_output(compressed, out, self.name, dest)
 
     def decode(self, src: Any, *, out=None) -> bytes | memoryview:

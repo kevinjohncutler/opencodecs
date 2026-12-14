@@ -52,7 +52,7 @@ def _decoders():
     lambda a: WebpCodec().encode(a, lossless=True),
     lambda a: WebpCodec().encode(a, numthreads=1),
     lambda a: WebpCodec().encode(a, numthreads=4, method=6),
-    lambda a: WebpCodec().encode(a, method=0, level=0),
+    lambda a: WebpCodec().encode(a, method=0, level=0, lossless=True),
     lambda a: _webp.encode(a),
     lambda a: _webp.encode(a, lossless=True, numthreads=None),
     lambda a: _webp.encode(a, lossless=False, level=-1),
@@ -202,26 +202,20 @@ def test_bytes_match_imagecodecs():
     lambda a, **kw: _webp.encode(a, **kw),
     lambda a, **kw: WebpCodec().encode(a, **kw),
 ], ids=["native", "codec"])
-def test_lossless_is_read_with_int_like_imagecodecs(encode):
-    """imagecodecs computes int(lossless is None or lossless or level < 0).
-
-    A string that int() cannot read raised nothing here and meant
-    lossless ('no' is a true value); imagecodecs raises ValueError.
-    Values int() reads keep imagecodecs' meaning, '0' and 0.5 lossy.
-    """
+def test_lossless_is_read_like_imagecodecs(encode):
+    """imagecodecs 2026.11.11: lossless=None is lossless unless a
+    non-negative level is given; any other value is a truth value; a
+    negative level always means lossless."""
     imagecodecs = pytest.importorskip("imagecodecs")
     image = _textured_rgb()
-    for value in ("no", "yes"):
-        with pytest.raises(ValueError):
-            imagecodecs.webp_encode(image, lossless=value)
-        with pytest.raises(ValueError, match="lossless"):
-            encode(image, lossless=value)
-    for value in ("0", "1", 0.5, 2.0):
-        assert encode(image, lossless=value) == \
-            imagecodecs.webp_encode(image, lossless=value)
-    # A negative level still means lossless whatever lossless says.
-    assert encode(image, lossless="", level=-1) == \
-        imagecodecs.webp_encode(image, lossless="", level=-1)
+    for lossless in (None, "no", "", "0", 0.5, 0, True, False):
+        for level in (None, -1, 0, 50):
+            assert encode(image, lossless=lossless, level=level) == \
+                imagecodecs.webp_encode(image, lossless=lossless, level=level), \
+                (lossless, level)
+    lossy = encode(image, level=50)
+    assert lossy[12:16] == b"VP8 "                  # level alone is lossy
+    assert encode(image)[12:16] == b"VP8L"           # nothing given: lossless
 
 
 def test_encode_out_none_is_accepted_and_a_buffer_is_refused():

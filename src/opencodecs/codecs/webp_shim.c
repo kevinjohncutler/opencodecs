@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <webp/encode.h>
+#include <webp/mux.h>
 
 
 int oc_webp_encode(
@@ -85,8 +86,88 @@ int oc_webp_encode(
 }
 
 
+int oc_webp_encode_anim(
+    const uint8_t *buf, int frames, int width, int height, int stride,
+    size_t frame_bytes, int has_alpha, int lossless, float quality,
+    int thread_level, int method, const int *timestamps,
+    uint8_t **out_ptr, size_t *out_size)
+{
+    *out_ptr = NULL;
+    *out_size = 0;
+
+    /* The frame config is the still image's, so frame i of an animation
+     * is coded with exactly the settings encode() uses for one image. */
+    WebPConfig config;
+    if (!WebPConfigInit(&config)) {
+        return 1;
+    }
+    config.quality = quality;
+    if (lossless) {
+        config.lossless = 1;
+        config.exact = 1;
+    }
+    if (method >= 0 && method <= 6) {
+        config.method = method;
+    }
+    config.thread_level = thread_level ? 1 : 0;
+    if (!WebPValidateConfig(&config)) {
+        return 1;
+    }
+
+    WebPAnimEncoderOptions options;
+    if (!WebPAnimEncoderOptionsInit(&options)) {
+        return 1;
+    }
+    WebPAnimEncoder *enc = WebPAnimEncoderNew(width, height, &options);
+    if (enc == NULL) {
+        return 1;
+    }
+
+    int err = 0;
+    for (int i = 0; i < frames && !err; i++) {
+        WebPPicture picture;
+        if (!WebPPictureInit(&picture)) {
+            err = 1;
+            break;
+        }
+        picture.width = width;
+        picture.height = height;
+        picture.use_argb = lossless ? 1 : 0;
+        const uint8_t *frame = buf + (size_t)i * frame_bytes;
+        int rc = has_alpha ? WebPPictureImportRGBA(&picture, frame, stride)
+                           : WebPPictureImportRGB(&picture, frame, stride);
+        if (!rc || !WebPAnimEncoderAdd(enc, &picture, timestamps[i],
+                                       &config)) {
+            err = picture.error_code ? picture.error_code : 1;
+        }
+        WebPPictureFree(&picture);
+    }
+    /* A NULL frame closes the animation; its timestamp ends the last
+     * frame's duration. */
+    if (!err && !WebPAnimEncoderAdd(enc, NULL, timestamps[frames], NULL)) {
+        err = 1;
+    }
+    WebPData data;
+    WebPDataInit(&data);
+    if (!err && !WebPAnimEncoderAssemble(enc, &data)) {
+        err = 1;
+    }
+    WebPAnimEncoderDelete(enc);
+    if (err) {
+        WebPDataClear(&data);
+        return err;
+    }
+    /* WebPAnimEncoderAssemble allocates with WebPMalloc (malloc), so
+     * oc_webp_free's free() owns it. */
+    *out_ptr = (uint8_t *)data.bytes;
+    *out_size = data.size;
+    return 0;
+}
+
+
 void oc_webp_free(void *ptr)
 {
-    /* WebPMemoryWriter allocates with malloc/realloc; plain free() owns it. */
+    /* WebPMemoryWriter and WebPAnimEncoderAssemble allocate with malloc;
+     * plain free() owns both. */
     free(ptr);
 }

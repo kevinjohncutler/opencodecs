@@ -944,14 +944,16 @@ _COLORSPACES = {
 }
 
 
-def _colorspace(colorspace, samples):
-    """imagecodecs' colorspace rule: gray up to 2 samples, sRGB up to 4."""
+def _colorspace(colorspace, samples, is_signed=False):
+    """imagecodecs 2026.11.11's default colorspace, derived from the image
+    layout: sRGB for unsigned 3- or 4-sample images, gray for everything
+    else, signed samples and 5 or more samples included (before 2026.11.11
+    imagecodecs, and this, called signed RGB sRGB and wrote 5 or more
+    samples as unspecified). Only sRGB gets the RGB->YCC transform."""
     if colorspace is None:
-        if samples <= 2:
-            return OPJ_CLRSPC_GRAY
-        if samples <= 4:
+        if 3 <= samples <= 4 and not is_signed:
             return OPJ_CLRSPC_SRGB
-        return OPJ_CLRSPC_UNSPECIFIED
+        return OPJ_CLRSPC_GRAY
     if isinstance(colorspace, str):
         try:
             return _COLORSPACES[colorspace.upper()]
@@ -1002,8 +1004,39 @@ def _numresolution(height, width, resolutions):
     return min(max(n, 1), limit)
 
 
+_EXTRASAMPLES = {
+    'UNSPECIFIED': 0,
+    'ASSOCALPHA': 2, 'ASSOCIATED': 2, 'PREMULTIPLIED': 2,
+    'UNASSALPHA': 1, 'UNASSOCIATED': 1, 'STRAIGHT': 1,
+}
+# imagecodecs' ExtraSample numbers (TIFF's), to OpenJPEG's alpha flag.
+_EXTRASAMPLE_NUMBERS = {0: 0, 1: 2, 2: 1}
+
+
+def _alpha_flag(extrasample, extra):
+    """OpenJPEG ``comps[].alpha`` for the first extra sample, as
+    imagecodecs 2026.11.11 sets it: one extra sample and no hint is
+    unassociated alpha (1); 'unspecified' marks nothing; an associated
+    alpha is 2, which OpenJPEG writes to the cdef box as plain opacity."""
+    if extrasample is None:
+        return 1 if extra == 1 else 0
+    if isinstance(extrasample, str):
+        key = extrasample.upper()
+        if key not in _EXTRASAMPLES:
+            raise ValueError(
+                f'unknown extrasample {extrasample!r}; expected one of '
+                f'{sorted(_EXTRASAMPLES)}')
+        flag = _EXTRASAMPLES[key]
+    else:
+        if int(extrasample) not in _EXTRASAMPLE_NUMBERS:
+            raise ValueError(f'unknown extrasample {extrasample!r}')
+        flag = _EXTRASAMPLE_NUMBERS[int(extrasample)]
+    return flag if extra > 0 else 0
+
+
 def encode(data, level=None, *, lossless=None, codec=None,
-           codecformat=None, colorspace=None, planar=None, tile=None,
+           codecformat=None, colorspace=None, extrasample=None,
+           planar=None, tile=None,
            bitspersample=None, resolutions=None, reversible=None,
            mct=True, ratio=None, verbose=None,
            numthreads: int | None = None, destination=None) -> bytes:
@@ -1017,8 +1050,12 @@ def encode(data, level=None, *, lossless=None, codec=None,
     ----------
     data
         ``(H, W)``, ``(H, W, C)``, or with ``planar=True`` ``(C, H, W)``;
-        uint8, int8, uint16 or int16. Signed arrays are written as
-        signed components (Ssiz bit 7).
+        uint8, int8, uint16, int16, uint32 or int32. Signed arrays are
+        written as signed components (Ssiz bit 7). 32-bit samples must
+        fit in 26 bits (``bitspersample``), and a lossless encode keeps
+        them exactly only within 24 bits, OpenJPEG's limit; imagecodecs
+        writes samples outside either range without an error and they
+        come back wrong, while here they raise.
     level : float, optional
         Target quality as a PSNR in dB, from 1 to 1000, on a single
         quality layer (OpenJPEG's fixed-quality mode). ``None``, values
@@ -1039,14 +1076,22 @@ def encode(data, level=None, *, lossless=None, codec=None,
         JP2 color space. ``None`` picks gray for 1-2 samples and sRGB
         for 3-4.
     planar : bool, optional
-        ``True`` reads ``data`` as ``(C, H, W)``. ``None`` does so only
-        when the last axis is longer than 4 and the first is 4 or
-        shorter, imagecodecs' rule.
+        ``True`` reads ``data`` as ``(C, H, W)``; otherwise a 3-D array
+        is ``(H, W, C)`` (imagecodecs 2026.11.11 dropped its shape guess).
+    extrasample : str or int, optional
+        What the samples after the color ones are, as in imagecodecs:
+        ``'unassalpha'`` (straight alpha), ``'assocalpha'``
+        (premultiplied, which OpenJPEG records as plain opacity) or
+        ``'unspecified'``. ``None`` marks a single extra sample, the A
+        of RGBA or gray plus alpha, as straight alpha in the JP2 cdef
+        box.
     bitspersample : int, optional
         Component precision, e.g. 12 for 12-bit data in uint16: 1 to 8
-        for (u)int8 data and 9 to 16 for (u)int16 data, the bands in
-        which imagecodecs uses it. Other values raise ValueError (where
-        imagecodecs ignores them), as does a sample that does not fit.
+        for (u)int8 data, 9 to 16 for (u)int16 data and 17 to 26 for
+        (u)int32 data, the bands in which imagecodecs uses it. Other
+        values raise ValueError (where imagecodecs ignores them), as
+        does a sample that does not fit. (u)int32 data defaults to 26
+        bits, OpenJPEG's limit.
     resolutions : int, optional
         Upper bound on the resolution count (default 6). The count is
         also capped by the image size, so small images encode.
@@ -1092,10 +1137,12 @@ def encode(data, level=None, *, lossless=None, codec=None,
     cdef int vlevel = _verbosity(verbose)
 
     arr = np.ascontiguousarray(data)
-    if arr.dtype.kind not in 'ui' or arr.dtype.itemsize not in (1, 2):
+    if arr.dtype.kind not in 'ui' or arr.dtype.itemsize not in (1, 2, 4):
         raise Jpeg2kError(f'unsupported dtype {arr.dtype}')
     sgnd = 1 if arr.dtype.kind == 'i' else 0
     prec = 8 * arr.dtype.itemsize
+    if prec == 32 and bitspersample is None:
+        bitspersample = 26     # OpenJPEG's limit; checked below
 
     if arr.ndim == 2:
         is_planar = True
@@ -1103,8 +1150,9 @@ def encode(data, level=None, *, lossless=None, codec=None,
         height = <OPJ_UINT32> arr.shape[0]
         width = <OPJ_UINT32> arr.shape[1]
     elif arr.ndim == 3:
-        if planar is None:
-            planar = arr.shape[2] > 4 and arr.shape[0] <= 4
+        # No guessing from the shape, as imagecodecs 2026.11.11 removed
+        # its own: a 3-D array is (height, width, components) unless
+        # planar=True.
         is_planar = bool(planar)
         if is_planar:
             numcomps = <OPJ_UINT32> arr.shape[0]
@@ -1127,11 +1175,12 @@ def encode(data, level=None, *, lossless=None, codec=None,
         # 16-bit data. imagecodecs silently writes the full width for a
         # value outside the band; here it raises, since a uint16 array
         # written as an 8-bit codestream would come back as uint8.
-        lo_bps = 1 if prec == 8 else 9
-        if bps < lo_bps or bps > prec:
+        lo_bps = {8: 1, 16: 9, 32: 17}[prec]
+        hi_bps = 26 if prec == 32 else prec
+        if bps < lo_bps or bps > hi_bps:
             raise ValueError(
                 f'bitspersample={bitspersample} is outside {lo_bps} to '
-                f'{prec}, the range for {arr.dtype} data')
+                f'{hi_bps}, the range for {arr.dtype} data')
         if arr.size:
             lo_ok = -(1 << (bps - 1)) if sgnd else 0
             hi_ok = (1 << (bps - 1)) - 1 if sgnd else (1 << bps) - 1
@@ -1142,7 +1191,18 @@ def encode(data, level=None, *, lossless=None, codec=None,
         prec = <OPJ_UINT32> bps
 
     cf = _codec_format(codec, codecformat)
-    color_space = _colorspace(colorspace, numcomps)
+    color_space = _colorspace(colorspace, numcomps, arr.dtype.kind == 'i')
+    if color_space in (OPJ_CLRSPC_SRGB, OPJ_CLRSPC_SYCC, OPJ_CLRSPC_EYCC):
+        color_samples = 3
+    elif color_space == OPJ_CLRSPC_CMYK:
+        color_samples = 4
+    else:
+        color_samples = 1
+    if numcomps < color_samples:
+        raise ValueError(
+            f'{numcomps} samples are fewer than the {color_samples} the '
+            f'color space needs')
+    alpha_flag = _alpha_flag(extrasample, numcomps - color_samples)
 
     # What `level`, `ratio`, `reversible` and `lossless` ask for.
     if level is not None and float(level) > 0:
@@ -1178,6 +1238,19 @@ def encode(data, level=None, *, lossless=None, codec=None,
                 f'between 1 and 1000 dB')
         if not lossy_level and ratio is None:
             ratio = 10.0
+    if lossless and arr.dtype.itemsize == 4 and arr.size:
+        # OpenJPEG's reversible path round-trips at most 24 significant
+        # bits whatever the declared precision: measured on uniform data,
+        # 24-bit samples come back exact and 25- and 26-bit ones do not,
+        # in imagecodecs too, which writes them without an error.
+        lo24 = -(1 << 23) if sgnd else 0
+        hi24 = (1 << 23) - 1 if sgnd else (1 << 24) - 1
+        if int(arr.min()) < lo24 or int(arr.max()) > hi24:
+            raise ValueError(
+                f'lossless JPEG 2000 keeps 32-bit samples only within '
+                f'[{lo24}, {hi24}]: OpenJPEG does not reconstruct larger '
+                f'values exactly. Pass a level= or ratio= for a lossy '
+                f'encode, or scale the data to 24 bits')
 
     n_pixels = <size_t> width * height
     cmptparms = <opj_image_cmptparm*> malloc(
@@ -1205,6 +1278,8 @@ def encode(data, level=None, *, lossless=None, codec=None,
     image.y0 = 0
     image.x1 = width
     image.y1 = height
+    if alpha_flag:
+        image.comps[color_samples].alpha = <OPJ_UINT32> alpha_flag
 
     # Samples go in as their plain values; OpenJPEG applies the DC
     # level shift itself from each component's sgnd.
@@ -1212,6 +1287,8 @@ def encode(data, level=None, *, lossless=None, codec=None,
     cdef int8_t* in_i8 = <int8_t*> cnp.PyArray_DATA(arr)
     cdef uint16_t* in_u16 = <uint16_t*> cnp.PyArray_DATA(arr)
     cdef int16_t* in_i16 = <int16_t*> cnp.PyArray_DATA(arr)
+    cdef uint32_t* in_u32 = <uint32_t*> cnp.PyArray_DATA(arr)
+    cdef int32_t* in_i32 = <int32_t*> cnp.PyArray_DATA(arr)
     cdef int kind_size = arr.dtype.itemsize * 2 + sgnd
     step = 1 if is_planar else numcomps
     with nogil:
@@ -1227,9 +1304,15 @@ def encode(data, level=None, *, lossless=None, codec=None,
             elif kind_size == 4:
                 for i in range(n_pixels):
                     comp_data[i] = <OPJ_INT32> in_u16[base + i * step]
-            else:
+            elif kind_size == 5:
                 for i in range(n_pixels):
                     comp_data[i] = <OPJ_INT32> in_i16[base + i * step]
+            elif kind_size == 8:
+                for i in range(n_pixels):
+                    comp_data[i] = <OPJ_INT32> in_u32[base + i * step]
+            else:
+                for i in range(n_pixels):
+                    comp_data[i] = <OPJ_INT32> in_i32[base + i * step]
 
     opj_codec = opj_create_compress(<CODEC_FORMAT> cf)
     if opj_codec == NULL:

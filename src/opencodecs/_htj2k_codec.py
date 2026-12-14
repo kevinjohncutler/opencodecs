@@ -75,7 +75,7 @@ class Htj2kCodec(Codec):
     # encoder. Anything else raises rather than being dropped.
     _ENCODE_OPTIONS = ("rgb", "planar", "tile", "resolutions", "reversible",
                        "tlm", "tilepart", "block_size", "prog_order",
-                       "profile", "num_decomp")
+                       "profile", "num_decomp", "bitspersample")
 
     def encode(self, data: Any, *, dest=None,
                level: float | None = None, backend: str | None = None,

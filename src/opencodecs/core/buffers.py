@@ -1,12 +1,11 @@
 """Validation and ownership for caller-supplied decode destinations.
 
-Byte decoders return a memoryview of the written prefix when given storage.
-This keeps the returned result attached to the caller's buffer, including
-bytearray destinations, whose ordinary slices would copy. Decoders that
-pass their result through :func:`byte_result` return the destination
-itself when the result fills it, and an ndarray view of the prefix for
-an ndarray destination, as imagecodecs does. Integer size hints
-retain the native codec's allocated-bytes behavior.
+Byte decoders return a view of the written prefix when given storage,
+which keeps the result attached to the caller's buffer, as imagecodecs
+2026.11.11 does: a bytearray the result fills exactly is returned
+itself; an ndarray of any dtype gives a one-dimensional uint8 view of
+the prefix; any other buffer gives a byte memoryview of the prefix.
+Integer size hints retain the native codec's allocated-bytes behavior.
 """
 
 from __future__ import annotations
@@ -43,10 +42,9 @@ def _deliver(data, out, what):
     ``out`` follows imagecodecs' contract: None returns ``data``; the
     ``bytearray`` type returns a new bytearray; an int is a capacity
     (``data`` must fit in it); a writable buffer receives ``data`` at
-    its start, and the result is that buffer when ``data`` fills it
-    exactly, otherwise the written prefix: a uint8 ndarray view when
-    ``out`` is an ndarray, a memoryview for any other buffer. Data that
-    does not fit raises ``ValueError``: it is never truncated.
+    its start, and the result is a view of the written prefix (see
+    :func:`_prefix_view`). Data that does not fit raises ``ValueError``:
+    it is never truncated.
     """
     if out is None:
         return data
@@ -76,46 +74,41 @@ def _deliver(data, out, what):
             f"{what}: the result is {len(data)} bytes, the out= buffer "
             f"holds {len(view)}")
     view[:len(data)] = data
-    if len(view) == len(data):
-        return out
-    if isinstance(out, np.ndarray):
-        return _ndarray_prefix(out, len(data))
-    return view[:len(data)]
+    return _prefix_view(out, view, len(data))
 
 
-def _ndarray_prefix(out, nbytes):
-    """Return the first ``nbytes`` of C-contiguous ``out`` as imagecodecs does.
+def _prefix_view(out, view, nbytes):
+    """The first ``nbytes`` of the caller's ``out``, as imagecodecs returns it.
 
-    imagecodecs returns ``out`` itself when the result fills it and an
-    ndarray slice of it otherwise. A view, never a copy.
+    imagecodecs 2026.11.11 returns a bytearray the result fills exactly as
+    itself, a one-dimensional uint8 view of the prefix for an ndarray of
+    any dtype, and a byte memoryview of the prefix for anything else
+    (an exactly filled memoryview included). Always a view, never a copy.
+    ``view`` is ``out`` cast to bytes.
     """
-    if nbytes == out.nbytes:
+    if isinstance(out, np.ndarray):
+        return out.reshape(-1).view(np.uint8)[:nbytes]
+    if type(out) is bytearray and len(out) == nbytes:
         return out
-    return out.reshape(-1).view(np.uint8)[:nbytes]
+    return view[:nbytes]
 
 
 def byte_result(result, out):
     """Give a native decoder's result the type imagecodecs returns.
 
     A native decoder handed :func:`byte_output`'s view of ``out`` returns
-    a memoryview of the written prefix. imagecodecs returns ``out``
-    itself when the result fills it exactly, and an ndarray view of the
-    prefix when ``out`` is an ndarray. Any other result, including one
-    that does not start at ``out``'s first byte, is returned unchanged.
+    a memoryview of the written prefix; this gives it the type
+    :func:`_prefix_view` describes. Any other result, including one that
+    does not start at ``out``'s first byte, is returned unchanged.
     """
     if out is None or isinstance(out, int) or not isinstance(result, memoryview):
         return result
     nbytes = result.nbytes
-    target = (out if isinstance(out, np.ndarray)
-              else np.frombuffer(memoryview(out).cast("B"), np.uint8))
+    view = memoryview(out).cast("B")
     if nbytes and (np.frombuffer(result, np.uint8).ctypes.data
-                   != target.ctypes.data):
+                   != np.frombuffer(view, np.uint8).ctypes.data):
         return result
-    if nbytes == target.nbytes:
-        return out
-    if isinstance(out, np.ndarray):
-        return _ndarray_prefix(out, nbytes)
-    return result
+    return _prefix_view(out, view, nbytes)
 
 
 def native_decoded(decode, data, out, **kwargs):
@@ -123,8 +116,8 @@ def native_decoded(decode, data, out, **kwargs):
 
     ``decode`` is a native decoder that takes ``out=`` as None, an int
     capacity or a writable byte view. This adds the rest of the contract:
-    the ``bytearray`` type returns a new bytearray, and a buffer the
-    result fills exactly is returned as is (see :func:`byte_result`).
+    the ``bytearray`` type returns a new bytearray, and a buffer gives
+    the view :func:`byte_result` describes.
     """
     if out is None:
         return decode(data, **kwargs)

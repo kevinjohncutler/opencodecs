@@ -261,9 +261,11 @@ def test_encode_options_match_imagecodecs(kw):
 def test_planar_input_and_heuristic():
     a = np.ascontiguousarray(np.moveaxis(_image((20, 30, 3), np.uint8), -1, 0))
     assert oj.encode(a, planar=True) == imagecodecs.jpeg2k_encode(a, planar=True)
-    # (3, 20, 30): last axis > 4 and first <= 4 reads as planar, as in
-    # imagecodecs.
+    # Without planar=True, (3, 20, 30) is 3 rows of 20 pixels with 30
+    # components: imagecodecs 2026.11.11 removed the shape heuristic that
+    # read it as planar, and so did this.
     assert oj.encode(a) == imagecodecs.jpeg2k_encode(a)
+    assert imagecodecs.jpeg2k_decode(oj.encode(a)).shape == (3, 20, 30)
 
 
 def test_bitspersample():
@@ -287,7 +289,7 @@ def test_codec_rejects_unknown_options():
     with pytest.raises(TypeError, match="unsupported"):
         codec.encode(a, quality=50)
     with pytest.raises(TypeError, match="unsupported"):
-        codec.decode(codec.encode(a), skipres=1)
+        codec.decode(codec.encode(a), resilient=True)
 
 
 # ---------------------------------------------------------------------------
@@ -510,3 +512,88 @@ def test_ndtiff_writer_jpeg2000_without_level_is_lossless(tmp_path):
     with pytest.raises(ValueError, match="lossless=True"):
         _ndtiff_jpeg2000_strip(tmp_path / "x", a, compression_level=40,
                                compression_options={"lossless": True})
+
+
+# ---------------------------------------------------------------------------
+# imagecodecs 2026.11.11's extrasample, 32-bit input and skipres.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("shape", [(37, 53, 4), (37, 53, 2), (37, 53, 3),
+                                   (37, 53)])
+@pytest.mark.parametrize("extrasample", [None, "unspecified", "assocalpha",
+                                         "unassalpha", 0, 1, 2])
+def test_jpeg2k_extrasample_bytes_match_imagecodecs(shape, extrasample):
+    """A single extra sample is straight alpha unless told otherwise, and
+    the JP2 cdef box then matches imagecodecs byte for byte."""
+    rng = np.random.default_rng(51)
+    a = rng.integers(0, 256, shape, dtype=np.uint8)
+    kw = {} if extrasample is None else {"extrasample": extrasample}
+    ours = get_codec("jpeg2k").encode(a, **kw)
+    assert ours == bytes(imagecodecs.jpeg2k_encode(a, **kw))
+    np.testing.assert_array_equal(get_codec("jpeg2k").decode(ours), a)
+    has_extra = len(shape) == 3 and shape[2] in (2, 4)
+    assert (b"cdef" in ours) == (has_extra and extrasample not in (
+        "unspecified", 0))
+
+
+def test_jpeg2k_extrasample_refusals():
+    a = np.zeros((8, 8, 4), np.uint8)
+    with pytest.raises(ValueError, match="extrasample"):
+        get_codec("jpeg2k").encode(a, extrasample="opacity")
+    with pytest.raises(ValueError, match="extrasample"):
+        get_codec("jpeg2k").encode(a, extrasample=7)
+    with pytest.raises(ValueError, match="fewer"):
+        get_codec("jpeg2k").encode(np.zeros((8, 8, 2), np.uint8),
+                                   colorspace="srgb")
+
+
+@pytest.mark.parametrize("dtype, top, kw", [
+    (np.uint32, 1 << 20, {}),
+    (np.int32, 1 << 19, {}),
+    (np.uint32, 1 << 20, {"bitspersample": 20}),
+    (np.uint32, 1 << 24, {}),
+    (np.int32, 1 << 23, {"bitspersample": 24}),
+    (np.uint16, 4096, {"bitspersample": 12}),
+])
+def test_jpeg2k_32bit_matches_imagecodecs(dtype, top, kw):
+    rng = np.random.default_rng(52)
+    lo = -top if np.dtype(dtype).kind == "i" else 0
+    a = rng.integers(lo, top, (37, 53)).astype(dtype)
+    ours = get_codec("jpeg2k").encode(a, **kw)
+    assert ours == bytes(imagecodecs.jpeg2k_encode(a, **kw))
+    got = get_codec("jpeg2k").decode(ours)
+    assert got.dtype == a.dtype
+    np.testing.assert_array_equal(got, a)
+
+
+def test_jpeg2k_32bit_refuses_what_does_not_fit():
+    """imagecodecs writes these without an error and corrupts them."""
+    a = np.full((8, 8), 1 << 26, np.uint32)
+    with pytest.raises(ValueError, match="lost"):
+        get_codec("jpeg2k").encode(a)
+    # Within 26 bits but past the 24 OpenJPEG reconstructs losslessly.
+    wide = np.full((8, 8), (1 << 25) + 3, np.uint32)
+    with pytest.raises(ValueError, match="24 bits"):
+        get_codec("jpeg2k").encode(wide)
+    assert get_codec("jpeg2k").decode(
+        get_codec("jpeg2k").encode(wide, level=80)).dtype == np.uint32
+    with pytest.raises(ValueError, match="outside"):
+        get_codec("jpeg2k").encode(a, bitspersample=27)
+    with pytest.raises(ValueError, match="outside"):
+        get_codec("jpeg2k").encode(a, bitspersample=16)
+
+
+@pytest.mark.parametrize("skipres", [0, 1, 2])
+def test_jpeg2k_skipres_matches_imagecodecs(skipres):
+    rng = np.random.default_rng(53)
+    a = rng.integers(0, 256, (67, 81, 3), dtype=np.uint8)
+    blob = bytes(imagecodecs.jpeg2k_encode(a))
+    theirs = imagecodecs.jpeg2k_decode(blob, skipres=skipres)
+    ours = get_codec("jpeg2k").decode(blob, skipres=skipres)
+    assert ours.shape == theirs.shape
+    np.testing.assert_array_equal(ours, theirs)
+    np.testing.assert_array_equal(
+        get_codec("jpeg2k").decode(blob, reduce=skipres), ours)
+    with pytest.raises(ValueError, match="disagree"):
+        get_codec("jpeg2k").decode(blob, skipres=1, reduce=2)

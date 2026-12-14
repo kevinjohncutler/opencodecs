@@ -27,6 +27,7 @@ from snappy cimport (
     snappy_compress, snappy_uncompress,
     snappy_max_compressed_length, snappy_uncompressed_length,
     snappy_validate_compressed_buffer,
+    OC_SNAPPY_MIN_LEVEL, OC_SNAPPY_MAX_LEVEL, oc_snappy_compress_level,
 )
 
 
@@ -34,11 +35,34 @@ class SnappyError(RuntimeError):
     """Raised on Snappy encode/decode failures."""
 
 
-def encode(data) -> bytes:
+def levels() -> tuple:
+    """The (lowest, highest) compression level the linked snappy offers.
+
+    (1, 2) from snappy 1.2.2 on; (1, 1) for an older library.
+    """
+    return (OC_SNAPPY_MIN_LEVEL, OC_SNAPPY_MAX_LEVEL)
+
+
+def _level(level) -> int:
+    """imagecodecs' rule: None is 1, others clamp to snappy's 1-2."""
+    if level is None:
+        return OC_SNAPPY_MIN_LEVEL
+    clevel = min(max(int(level), 1), 2)
+    if clevel > OC_SNAPPY_MAX_LEVEL:
+        raise SnappyError(
+            f"snappy: level={level!r} needs snappy 1.2.2 or later; the "
+            f"linked library has one compression level")
+    return clevel
+
+
+def encode(data, level=None) -> bytes:
     """Compress bytes-like input as a raw Snappy block.
 
     Accepts any buffer-protocol object (bytes, bytearray, memoryview,
-    numpy uint8 arrays). Returns the compressed bytes; raises
+    numpy uint8 arrays). ``level`` is snappy's compression level, as in
+    ``imagecodecs.snappy_encode``: 1 (default, fastest) or 2 (smaller
+    output, slower to write; decoding is unaffected), values outside
+    that range clamped to it. Returns the compressed bytes; raises
     :class:`SnappyError` on internal failure (rare — Snappy doesn't
     have many failure modes on the encode side).
     """
@@ -48,6 +72,7 @@ def encode(data) -> bytes:
         size_t srcsize, dstcap, dstlen
         bytes out
         snappy_status rc
+        int clevel = _level(level)
 
     try:
         src = data
@@ -68,7 +93,8 @@ def encode(data) -> bytes:
         src_p = <const char*> &src[0]
 
     with nogil:
-        rc = snappy_compress(src_p, srcsize, <char*> &dst[0], &dstlen)
+        rc = oc_snappy_compress_level(src_p, srcsize, clevel,
+                                      <char*> &dst[0], &dstlen)
     if rc != SNAPPY_OK:
         raise SnappyError(f"snappy_compress failed: status={rc}")
     del dst

@@ -65,5 +65,21 @@ cdef extern from "charls/charls.h" nogil:
         charls_jpegls_decoder* dec, void* dst, size_t dst_size,
         uint32_t stride)
 
+    # Color transformation (HP extension) and SPIFF header. These are
+    # scoped enums in C++ and plain enums or int32 in C; the Cython code
+    # passes explicit casts to the header's own names, which both accept.
+    ctypedef int charls_color_transformation
+    ctypedef int charls_spiff_color_space
+    ctypedef int charls_spiff_resolution_units
+    charls_jpegls_errc charls_jpegls_encoder_set_color_transformation(
+        charls_jpegls_encoder* enc, charls_color_transformation value)
+    charls_jpegls_errc charls_jpegls_encoder_write_standard_spiff_header(
+        charls_jpegls_encoder* enc, charls_spiff_color_space color_space,
+        charls_spiff_resolution_units resolution_units,
+        uint32_t vertical_resolution, uint32_t horizontal_resolution)
+    charls_jpegls_errc charls_jpegls_decoder_get_color_transformation(
+        const charls_jpegls_decoder* dec,
+        charls_color_transformation* value)
+
     # Error string lookup
     const char* charls_get_error_message(charls_jpegls_errc errc)

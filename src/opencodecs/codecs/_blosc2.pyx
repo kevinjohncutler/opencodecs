@@ -21,12 +21,17 @@ from blosc2 cimport (
     blosc2_context, blosc2_dparams, blosc2_cparams, BLOSC2_CPARAMS_DEFAULTS,
     blosc2_create_dctx, blosc2_create_cctx, blosc2_free_ctx,
     blosc2_decompress_ctx, blosc2_compress_ctx,
-    blosc2_getitem_ctx, blosc1_cbuffer_metainfo,
+    blosc2_getitem_ctx, blosc1_cbuffer_metainfo, BLOSC2_VERSION_STRING,
 )
 
 
 class Blosc2Error(RuntimeError):
     """Raised on blosc2 encode/decode failures."""
+
+
+def version() -> str:
+    """The c-blosc2 release these functions were compiled against."""
+    return f"c-blosc2 {BLOSC2_VERSION_STRING.decode()}"
 
 
 def shuffle_code(shuffle) -> int:
@@ -65,6 +70,65 @@ def shuffle_code(shuffle) -> int:
     return code
 
 
+# python-blosc2's filter codes (blosc2.h, filters-registry.h), as
+# imagecodecs 2026.11.11's BLOSC2.FILTER names them.
+_FILTER_CODES = {
+    'nofilter': 0, 'noshuffle': 0, 'shuffle': 1, 'bitshuffle': 2,
+    'delta': 3, 'trunc_prec': 4, 'bytedelta': 35, 'int_trunc': 36,
+}
+_FILTER_NAMES = {v: k for k, v in _FILTER_CODES.items() if k != 'noshuffle'}
+
+
+def filter_pipeline(filters, filters_meta=None, typesize=1):
+    """The six c-blosc2 filter slots and their meta values for ``filters=``.
+
+    This is python-blosc2's convention, which imagecodecs 2026.11.11
+    adopted: ``filters`` is a sequence of up to six filter codes or names
+    ('nofilter', 'shuffle', 'bitshuffle', 'delta', 'trunc_prec',
+    'bytedelta', 'int_trunc'), applied in order and stored from the first
+    slot; ``filters_meta`` gives each one's meta value (the precision for
+    'trunc_prec' and 'int_trunc'), default 0. ``None`` means one byte
+    shuffle in the last slot, c-blosc2's default. As there, 'bytedelta'
+    is skipped when ``typesize`` is 1 and otherwise defaults its meta to
+    ``typesize``.
+    """
+    if filters is None:
+        return [0, 0, 0, 0, 0, 1], [0] * 6
+    if isinstance(filters, (int, str)):
+        raise TypeError('blosc2 filters= must be a sequence of filters')
+    codes = []
+    for f in filters:
+        if isinstance(f, str):
+            name = f.lower()
+            if name not in _FILTER_CODES:
+                raise ValueError(f'unknown blosc2 filter {f!r}')
+            codes.append(_FILTER_CODES[name])
+        else:
+            code = int(f)
+            if code not in _FILTER_NAMES:
+                raise ValueError(f'unknown blosc2 filter {f!r}')
+            codes.append(code)
+    if len(codes) > 6:
+        raise ValueError(f'blosc2 takes at most 6 filters, got {len(codes)}')
+    if filters_meta is None:
+        metas = [0] * len(codes)
+    else:
+        metas = [int(m) for m in filters_meta]
+        if len(metas) != len(codes):
+            raise ValueError(f'{len(metas)} filters_meta values for '
+                             f'{len(codes)} filters')
+    slots, slot_metas = [0] * 6, [0] * 6
+    for i, (code, meta) in enumerate(zip(codes, metas)):
+        if code == 35:                          # BLOSC_FILTER_BYTEDELTA
+            if typesize == 1:
+                continue
+            if meta == 0:
+                meta = typesize
+        slots[i] = code
+        slot_metas[i] = meta & 0xFF             # plugins read it as int8
+    return slots, slot_metas
+
+
 def split_code(splitmode) -> int:
     """The c-blosc2 split mode for a ``splitmode=`` argument.
 
@@ -99,22 +163,28 @@ def encode(data, *, level: int | None = None,
            shuffle=None,
            splitmode=None,
            blocksize: int | None = None,
-           numthreads: int | None = None) -> bytes:
+           numthreads: int | None = None,
+           codec: str | None = None,
+           filters=None,
+           filters_meta=None) -> bytes:
     """Encode bytes-like input as a blosc2 chunk.
 
     The parameters are imagecodecs.blosc2_encode's, with its defaults,
     so equal settings write equal chunks.
 
-    ``compressor`` selects the inner codec ("blosclz", "lz4", "lz4hc",
-    "zlib", "zstd"); the default is zstd, as in blosc2 2.x and
-    imagecodecs. ``shuffle`` is a filter code or name (see
-    :func:`shuffle_code`; default byte shuffle). ``splitmode`` is a
+    ``codec`` selects the inner codec ("blosclz", "lz4", "lz4hc",
+    "zlib", "zstd"); the default is zstd, as in c-blosc2 and
+    imagecodecs. ``filters`` and ``filters_meta`` are python-blosc2's
+    filter pipeline (see :func:`filter_pipeline`; default one byte
+    shuffle). imagecodecs 2026.11.11 renamed its parameters to these;
+    the names it used before, ``compressor`` for ``codec`` and
+    ``shuffle`` for a single filter in the last slot (see
+    :func:`shuffle_code`), are still accepted. ``splitmode`` is a
     split mode code or name (see :func:`split_code`; default always).
     ``typesize`` is the item width the shuffle works over. Its default
-    is imagecodecs': 8 for a flat run of unsigned bytes (``bytes``,
-    ``bytearray``, a contiguous 1-D uint8 or bool array), otherwise the
-    buffer's own item size (2 for a uint16 array, 1 for a 2-D uint8 or
-    an int8 array).
+    is imagecodecs': the buffer's own item size (2 for a uint16 array),
+    except 8 for anything with 1-byte items (``bytes``, ``bytearray``,
+    uint8, int8 or bool arrays of any shape).
     ``blocksize`` is the block size in bytes, 0 or ``None`` letting
     blosc2 choose. ``numthreads`` compresses blocks on that many threads
     (default 1). Threads can store the blocks in a different order, so
@@ -148,10 +218,10 @@ def encode(data, *, level: int | None = None,
         except TypeError:
             src = bytes(data)
         else:
-            # A buffer that is not a flat run of unsigned bytes defaults
-            # to its own item size, as imagecodecs does (measured against
-            # 2026.8.16: 1 for a 2-D uint8, an int8 or a strided array).
-            default_typesize = view.itemsize
+            # A buffer defaults to its own item size, and a 1-byte item
+            # size to 8, as imagecodecs 2026.11.11 does (2026.8.16 used 1
+            # for a 2-D uint8, an int8 or a strided array).
+            default_typesize = view.itemsize if view.itemsize > 1 else 8
             try:
                 src = view.cast('B') if view.c_contiguous else view.tobytes()
             except (TypeError, ValueError):
@@ -167,16 +237,31 @@ def encode(data, *, level: int | None = None,
     # the set and the compress, and the global compress serialized every
     # thread behind one mutex anyway. Default to ``zstd``, matching both
     # blosc2 2.x's compile-time default and ``imagecodecs.blosc2_encode``.
-    cname = (compressor or 'zstd').encode() if isinstance(compressor or 'zstd', str) else compressor
-    compcode = blosc2_compname_to_compcode(cname)
+    if codec is not None and compressor is not None and codec != compressor:
+        raise ValueError(f'blosc2: codec={codec!r} and compressor='
+                         f'{compressor!r} name different codecs')
+    if codec is None:
+        codec = compressor
+    if codec is None:
+        compcode = 5                            # BLOSC_ZSTD
+    elif isinstance(codec, str):
+        compcode = blosc2_compname_to_compcode(codec.lower().encode())
+    else:
+        compcode = int(codec)
+        if compcode not in (0, 1, 2, 4, 5):     # BLOSCLZ LZ4 LZ4HC ZLIB ZSTD
+            compcode = -1
     if compcode < 0:
-        raise Blosc2Error(f'unknown blosc2 compressor: {compressor!r}')
+        raise Blosc2Error(f'unknown blosc2 codec: {codec!r}')
 
     # Default clevel=1: matches imagecodecs.blosc2_encode.
     clevel = 1 if level is None else int(level)
     if clevel < 0: clevel = 0
     if clevel > 9: clevel = 9
 
+    if filters is not None and shuffle is not None:
+        raise ValueError('blosc2: pass filters= or shuffle=, not both')
+    if filters_meta is not None and filters is None:
+        raise ValueError('blosc2: filters_meta= needs filters=')
     do_shuffle = shuffle_code(shuffle)
     do_split = split_code(splitmode)
     if blocksize is not None:
@@ -205,6 +290,10 @@ def encode(data, *, level: int | None = None,
     else:
         tsize = <int32_t> default_typesize
     if tsize < 1: tsize = 1
+    if filters is not None:
+        slots, slot_metas = filter_pipeline(filters, filters_meta, tsize)
+    else:
+        slots, slot_metas = [0, 0, 0, 0, 0, do_shuffle], [0] * 6
 
     dstcap = srcsize + BLOSC2_MAX_OVERHEAD
     out = PyBytes_FromStringAndSize(NULL, <Py_ssize_t> dstcap)
@@ -219,7 +308,9 @@ def encode(data, *, level: int | None = None,
     cparams.nthreads = <int16_t> nthreads
     cparams.blocksize = block_bytes
     cparams.splitmode = do_split
-    cparams.filters[BLOSC2_MAX_FILTERS - 1] = <uint8_t> do_shuffle
+    for i in range(6):
+        cparams.filters[i] = <uint8_t> slots[i]
+        cparams.filters_meta[i] = <uint8_t> slot_metas[i]
     cctx = blosc2_create_cctx(cparams)
     if cctx == NULL:
         raise Blosc2Error('blosc2_create_cctx failed')
@@ -228,6 +319,13 @@ def encode(data, *, level: int | None = None,
             ret = blosc2_compress_ctx(cctx, src_ptr, srcsize, dst_ptr, dstcap)
     finally:
         blosc2_free_ctx(cctx)
+    if ret == -18:                              # BLOSC2_ERROR_FILTER_PIPELINE
+        # Measured with c-blosc2 3.9.2: the arm64 build refuses bytedelta
+        # without a shuffle before it, the x86-64 build runs it.
+        raise Blosc2Error(
+            f'blosc2: c-blosc2 refused the filter pipeline {slots} '
+            f'(BLOSC2_ERROR_FILTER_PIPELINE); bytedelta is meant to follow '
+            f'a shuffle')
     if ret < 0:
         raise Blosc2Error(f'blosc2_compress failed: {ret}')
     return out[:ret]

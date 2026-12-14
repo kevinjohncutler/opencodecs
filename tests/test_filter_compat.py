@@ -673,20 +673,33 @@ def test_quantize_follows_netcdf_c(dtype):
 @pytest.mark.parametrize("dtype", ["<f4", "<f8"])
 def test_quantize_matches_imagecodecs(dtype):
     """imagecodecs alters zeros, NaN and infinities where netCDF-C does
-    not (test above); on every other value the bits agree."""
+    not (test above), and since 2026.11.11 the netCDF fill value too,
+    which netCDF-C leaves as it is; on every other value the bits agree."""
     ic = _imagecodecs()
     a = _values(dtype)
     a[6] = _NC_FILL                                  # netCDF fill value
     a = a[np.isfinite(a) & (a != 0)]
+    fill = a == np.asarray(_NC_FILL, a.dtype)
+    assert fill.any()
     bits, digits = LIMITS[dtype]
     for nsd in range(1, bits + 1):
-        assert _same_bits(_q(a, "bitround", nsd), ic.quantize_encode(a, "bitround", nsd)), nsd
+        ours = _q(a, "bitround", nsd)
+        assert _same_bits(ours[~fill], ic.quantize_encode(a, "bitround", nsd)[~fill]), nsd
+        assert _same_bits(ours[fill], a[fill]), nsd      # netCDF-C keeps fill
     for nsd in range(1, digits + 1):
         for mode in ("bitgroom", "granularbr", "gbr"):
-            assert _same_bits(_q(a, mode, nsd), ic.quantize_encode(a, mode, nsd)), nsd
+            ours = _q(a, mode, nsd)
+            assert _same_bits(ours[~fill], ic.quantize_encode(a, mode, nsd)[~fill]), nsd
+            assert _same_bits(ours[fill], a[fill]), nsd
     a = _values(dtype)
-    for nsd in range(12):
+    top = 7 if np.dtype(dtype).itemsize == 4 else 15
+    for nsd in range(top + 1):
         assert _same_bits(_q(a, "scale", nsd), ic.quantize_encode(a, "scale", nsd)), nsd
+    for bad in (-1, top + 1):           # imagecodecs 2026.11.11's range
+        with pytest.raises(ValueError):
+            ic.quantize_encode(a, "scale", bad)
+        with pytest.raises(ValueError, match="nsd"):
+            _q(a, "scale", bad)
 
 
 def test_quantize_scale_by_hand():
@@ -741,7 +754,8 @@ def test_quantize_keeps_zeros_nan_and_infinities(mode, dtype):
     ("<f8", "bitgroom", [0, 16], [1, 15]),
     ("<f8", "gbr", [0, 16], [1, 15]),
     ("<f2", "bitgroom", [0, 3], [1, 2]),
-    ("<f4", "scale", [-1], [0, 30]),
+    ("<f4", "scale", [-1, 8], [0, 7]),           # imagecodecs 2026.11.11
+    ("<f8", "scale", [-1, 16], [0, 15]),
     ("<f4", "nsd", [0], [1, 17]),
 ])
 def test_quantize_nsd_range(dtype, mode, bad, good):
@@ -921,3 +935,54 @@ def test_quantize_api():
         q.encode(a, "bitshave", 7)
     np.testing.assert_array_equal(q.decode(np.frombuffer(by_position, a.dtype)),
                                   np.frombuffer(by_position, a.dtype))
+
+
+@pytest.mark.parametrize("dtype", ["f2", "f4", "f8"])
+def test_quantize_native_bitround_matches_numpy_path(dtype):
+    """The native BitRound pass returns the NumPy implementation's bits,
+    special values included (+-0, infinities, NaN payloads, the netCDF
+    fill value, subnormals)."""
+    from opencodecs import _quantize_codec as q
+    pytest.importorskip("opencodecs.codecs._bytetools")
+    dt = np.dtype(dtype)
+    udt = np.dtype(f"u{dt.itemsize}")
+    rng = np.random.default_rng(61)
+    bits = rng.integers(0, np.iinfo(udt).max, 4097, dtype=udt, endpoint=True)
+    values = bits.view(dt).copy()
+    specials = [0.0, -0.0, np.inf, -np.inf, np.nan, -np.nan,
+                np.finfo(dt).tiny / 4, np.finfo(dt).max, -np.finfo(dt).max]
+    if dt.itemsize != 2:
+        specials.append(q._NC_FILL)
+    values[:len(specials)] = np.array(specials, dtype=dt)
+    values = values.reshape(17, 241)
+    for keepbits in (1, 5, q._MANTISSA_BITS[dt] - 1):
+        fast = q._native_bitround(values, keepbits)
+        slow = q._bitround(values, keepbits).tobytes()
+        assert fast == slow, keepbits
+    codec = oc.get_codec("quantize")
+    assert codec.encode(values, "bitround", 3) == q._bitround(values, 3).tobytes()
+
+
+@pytest.mark.parametrize("name", ["delta", "xor"])
+@pytest.mark.parametrize("dtype", ["u1", "i1", "u2", "i2", "u4", "i4", "u8",
+                                   "i8", "f2", "f4", "f8"])
+@pytest.mark.parametrize("dist", [1, 2, 3, 5, 64])
+def test_predictor_native_encode_matches_numpy_path(name, dtype, dist):
+    """The native encode writes the NumPy path's bytes, wrapping included."""
+    from opencodecs import _predictor_codec as p
+    pytest.importorskip("opencodecs.codecs._bytetools")
+    rng = np.random.default_rng(62)
+    udt = np.dtype(f"u{np.dtype(dtype).itemsize}")
+    a = rng.integers(0, np.iinfo(udt).max, (7, 37), dtype=udt,
+                     endpoint=True).view(dtype)
+    codec = oc.get_codec(name)
+    ufunc = np.bitwise_xor if name == "xor" else np.subtract
+    slow = p._predict(a, -1, dist, ufunc, name).tobytes()
+    assert p._native_predict(a, -1, dist, name == "xor", name) == slow
+    assert codec.encode(a, dist=dist) == slow
+    # Paths the native pass leaves to NumPy still agree.
+    assert codec.encode(a, axis=0, dist=1) == p._predict(
+        a, 0, 1, ufunc, name).tobytes()
+    big = a.astype(a.dtype.newbyteorder(">"))
+    assert codec.encode(big, dist=dist) == p._predict(
+        big, -1, dist, ufunc, name).tobytes()

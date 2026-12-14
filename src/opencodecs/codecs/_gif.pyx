@@ -163,10 +163,11 @@ def decode(data, index=None, *, asrgb: bool = True) -> 'np.ndarray':
     ndarray
         ``(H, W, 3)`` RGB uint8 for a single frame or ``index``, else
         ``(N, H, W, 3)``. With ``asrgb=False``: ``(H, W)`` or
-        ``(N, H, W)`` uint8 palette indices. imagecodecs instead returns
-        four channels, the fourth 255 everywhere, when the first frame
-        uses its transparent index; this always returns three.
-        imagecodecs 2026.8.16 also skips the restore of a disposal 3
+        ``(N, H, W)`` uint8 palette indices. When the first frame uses
+        its transparent index there is a fourth, alpha channel, 0 where
+        the background shows, as in imagecodecs 2026.11.11 (see
+        ``GifReader.has_alpha``). imagecodecs 2026.8.16 also skips the
+        restore of a disposal 3
         frame that follows a disposal 2 frame, which this applies. A
         frame that extends past the logical screen is clipped to it,
         the display area GIF89a positions images in, where imagecodecs
@@ -528,6 +529,7 @@ cdef class GifReader:
     cdef uint8_t _bg_r, _bg_g, _bg_b
     cdef list _disposal      # per-frame GCE disposal method (0..7)
     cdef list _transparent   # per-frame GCE transparency index, -1 if none
+    cdef int _has_alpha      # -1 not yet known, else 0 / 1 (see has_alpha)
 
     def __cinit__(self, data, *args, **kwargs):
         self._gif = NULL
@@ -555,6 +557,7 @@ cdef class GifReader:
             uint8_t* flat
         self._disposal = []
         self._transparent = []
+        self._has_alpha = -1
         # Keep a bytes ref so the read callback's pointer stays valid.
         if isinstance(data, (bytes, bytearray)):
             self._src_bytes = bytes(data)
@@ -814,6 +817,10 @@ cdef class GifReader:
                      self.width, self.height,
                      &self._gif.SavedImages[i], self._gif.SColorMap,
                      <int> self._transparent[i])
+        if self.has_alpha:
+            alpha = np.zeros((self.height, self.width), dtype=np.uint8)
+            self._paint_alpha(alpha, i)
+            return np.dstack((canvas, alpha))
         return canvas
 
     def _indices(self, int i):
@@ -824,14 +831,59 @@ cdef class GifReader:
                        self.width, self.height, &self._gif.SavedImages[i])
         return out
 
+    @property
+    def has_alpha(self):
+        """Whether frames come back with a fourth, alpha channel.
+
+        As in imagecodecs 2026.11.11: when the first frame uses its
+        transparent index, the background shows through there, and the
+        canvas gets an alpha channel that is 0 where no frame has drawn
+        (and where disposal method 2 restored the background) and 255
+        where one has.
+        """
+        if self._has_alpha < 0:
+            t = <int> self._transparent[0] if self.n_frames else -1
+            self._has_alpha = 0
+            if t >= 0:
+                if (self._indices(0)[self._rect(0)] == t).any():
+                    self._has_alpha = 1
+        return self._has_alpha == 1
+
+    def _opaque(self, int i):
+        """Frame ``i``'s drawn pixels: inside its rectangle and not its
+        transparent index, as a boolean mask of the rectangle."""
+        idx = self._indices(i)[self._rect(i)]
+        t = <int> self._transparent[i]
+        return idx != t if t >= 0 else np.ones(idx.shape, dtype=bool)
+
+    def _paint_alpha(self, alpha, int i):
+        saved = alpha[self._rect(i)].copy() if self._disposal[i] == 3 else None
+        alpha[self._rect(i)][self._opaque(i)] = 255
+        return saved
+
+    def _dispose_alpha(self, alpha, int i, saved):
+        cdef int d = self._disposal[i]
+        if d == 2:
+            alpha[self._rect(i)] = 0
+        elif d == 3:
+            alpha[self._rect(i)] = saved
+
     def iter_frames(self):
-        """Yield each frame composited to RGB ``(H, W, 3)`` uint8."""
+        """Yield each frame composited to RGB ``(H, W, 3)`` uint8, or
+        RGBA ``(H, W, 4)`` when :attr:`has_alpha`."""
         cdef int i
         self._check_open()
         canvas = self._background()
+        alpha = (np.zeros((self.height, self.width), dtype=np.uint8)
+                 if self.has_alpha else None)
         for i in range(self.n_frames):
             saved = self._paint(canvas, i)
-            yield canvas.copy()
+            if alpha is not None:
+                saved_a = self._paint_alpha(alpha, i)
+                yield np.dstack((canvas, alpha))
+                self._dispose_alpha(alpha, i, saved_a)
+            else:
+                yield canvas.copy()
             self._dispose(canvas, i, saved)
 
     def __iter__(self):
@@ -850,22 +902,38 @@ cdef class GifReader:
             raise IndexError(idx)
         self._check_open()
         canvas = self._background()
+        alpha = (np.zeros((self.height, self.width), dtype=np.uint8)
+                 if self.has_alpha else None)
         for k in range(i):
             saved = self._paint(canvas, k)
             self._dispose(canvas, k, saved)
+            if alpha is not None:
+                saved_a = self._paint_alpha(alpha, k)
+                self._dispose_alpha(alpha, k, saved_a)
         self._paint(canvas, i)
+        if alpha is not None:
+            self._paint_alpha(alpha, i)
+            return np.dstack((canvas, alpha))
         return canvas
 
     def read_all(self):
-        """All frames as ``(n_frames, H, W, 3)``, even for one frame."""
+        """All frames as ``(n_frames, H, W, 3)``, even for one frame
+        (``(n_frames, H, W, 4)`` when :attr:`has_alpha`)."""
         cdef int i
         self._check_open()
-        out = np.empty((self.n_frames, self.height, self.width, 3),
+        nch = 4 if self.has_alpha else 3
+        out = np.empty((self.n_frames, self.height, self.width, nch),
                        dtype=np.uint8)
         canvas = self._background()
+        alpha = (np.zeros((self.height, self.width), dtype=np.uint8)
+                 if nch == 4 else None)
         for i in range(self.n_frames):
             saved = self._paint(canvas, i)
-            out[i] = canvas
+            out[i, ..., :3] = canvas
+            if alpha is not None:
+                saved_a = self._paint_alpha(alpha, i)
+                out[i, ..., 3] = alpha
+                self._dispose_alpha(alpha, i, saved_a)
             self._dispose(canvas, i, saved)
         return out
 

@@ -88,9 +88,45 @@ class B2ndCodec(Codec):
 
         ``storage_output=True`` avoids the encoded Python buffer, but may
         reduce throughput. It requires a filesystem destination.
+
+        imagecodecs 2026.11.11 renamed its b2nd_encode parameters after
+        python-blosc2's; ``codec`` is accepted for ``compressor`` and a
+        one-filter ``filters`` list ('shuffle', 'bitshuffle' or
+        'nofilter') for ``shuffle``. Its ``chunkshape``, ``blockshape``,
+        ``codec_meta`` and multi-filter pipelines are not implemented
+        here and raise rather than being dropped, as any unknown option
+        does.
         """
         if not isinstance(data, np.ndarray):
             data = np.asarray(data)
+        codec = opts.pop("codec", None)
+        if codec is not None:
+            if compressor not in (None, "zstd") and compressor != codec:
+                raise ValueError(f"b2nd encode: codec={codec!r} and "
+                                 f"compressor={compressor!r} name different codecs")
+            compressor = str(codec).lower()
+        filters = opts.pop("filters", None)
+        if filters is not None:
+            names = {"shuffle": "byte", "bitshuffle": "bit", "nofilter": "none",
+                     "noshuffle": "none", 0: "none", 1: "byte", 2: "bit"}
+            picked = [f for f in filters
+                      if names.get(f.lower() if isinstance(f, str) else int(f)) != "none"]
+            if len(picked) > 1 or any(
+                    (f.lower() if isinstance(f, str) else int(f)) not in names
+                    for f in picked):
+                raise NotImplementedError(
+                    f"b2nd encode: filters={filters!r}; this encoder applies at "
+                    f"most one shuffle filter")
+            shuffle = (names[picked[0].lower() if isinstance(picked[0], str)
+                             else int(picked[0])] if picked else "none")
+        opts.pop("numthreads", None)        # a speed hint; encode is one call
+        unsupported = sorted(set(opts) & {"chunkshape", "blockshape", "codec_meta",
+                                          "filters_meta"})
+        if unsupported:
+            raise NotImplementedError(
+                f"b2nd encode: {', '.join(unsupported)} not implemented")
+        if opts:
+            raise TypeError(f"b2nd encode: unexpected option(s) {sorted(opts)}")
         if storage_output:
             if dest is None or hasattr(dest, "write"):
                 raise ValueError("storage_output requires a filesystem destination")

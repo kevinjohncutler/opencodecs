@@ -72,10 +72,17 @@ class SnappyCodec(Codec):
     def signature(self, head: bytes) -> bool:
         return _snappy_check_signature(head)
 
-    def encode(self, data: Any, *, dest=None, out=None) -> bytes | None:
+    def encode(self, data: Any, *, dest=None, level: int | None = None,
+               out=None) -> bytes | None:
+        """Encode a raw Snappy block.
+
+        ``level`` is snappy's compression level, as in
+        ``imagecodecs.snappy_encode``: 1 (default) or 2, smaller output
+        at a slower encode; it needs snappy 1.2.2 or later.
+        """
         if isinstance(data, np.ndarray):
             data = data.tobytes()
-        return encoded_output(_snappy_encode(data), out, self.name, dest)
+        return encoded_output(_snappy_encode(data, level), out, self.name, dest)
 
     def decode(self, src: Any, *, out=None) -> bytes | memoryview:
         return native_decoded(_snappy_decode, _read_src(src), out)

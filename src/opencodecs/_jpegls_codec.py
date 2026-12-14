@@ -67,27 +67,35 @@ class JpegLsCodec(Codec):
 
     def encode(self, data: Any, *, dest=None,
                near_lossless: int | None = None,
-               level: int | None = None, **opts) -> bytes | None:
-        """Encode as a bare JPEG-LS codestream.
+               level: int | None = None, bitspersample=None, planar=None,
+               transformation=None, spiff=None, **opts) -> bytes | None:
+        """Encode as a JPEG-LS codestream; keywords follow imagecodecs.
 
         ``level`` is accepted as imagecodecs' name for ``near_lossless``
-        (the JPEG-LS NEAR bound). Any other keyword raises TypeError
-        rather than being dropped.
+        (the JPEG-LS NEAR bound). ``bitspersample``, ``planar``,
+        ``transformation`` and ``spiff`` are imagecodecs.jpegls_encode's;
+        see :func:`opencodecs.codecs._charls.encode`. Any other keyword
+        raises TypeError rather than being dropped.
         """
         _reject_options("encode", opts)
         if not isinstance(data, np.ndarray):
             data = np.asarray(data)
-        out = _jpegls_encode(data, near_lossless=near_lossless, level=level)
+        out = _jpegls_encode(data, near_lossless=near_lossless, level=level,
+                             bitspersample=bitspersample, planar=planar,
+                             transformation=transformation, spiff=spiff)
         return _write_dest(out, dest)
 
-    def decode(self, src: Any, *, out=None, **opts) -> np.ndarray:
+    def decode(self, src: Any, *, out=None, planar=None,
+               **opts) -> np.ndarray:
         """Decode to (H, W) or (H, W, C), whatever the interleave mode.
 
-        imagecodecs' jpegls_decode takes only ``out``; any other keyword
-        raises TypeError rather than being dropped.
+        ``planar=True`` returns a multi-component image as (C, H, W), as
+        imagecodecs' keyword does. Any other keyword raises TypeError
+        rather than being dropped.
         """
         _reject_options("decode", opts)
-        return _jpegls_decode(_read_src(src), out=out if out is None else array_output(out))
+        return _jpegls_decode(_read_src(src), planar=planar,
+                              out=out if out is None else array_output(out))
 
 
 def _reject_options(where: str, opts: dict) -> None:

@@ -389,7 +389,7 @@ def test_24_bit_bitfields_decode_through_their_masks(info_size, masks,
     np.testing.assert_array_equal(_decode(blob), RGB)
     ic = _imagecodecs()
     if ic is not None:
-        with pytest.raises(Exception, match="16 or 32"):
+        with pytest.raises(Exception, match="16 or 32|BMP_INVALID_HEADER"):
             ic.bmp_decode(blob)
 
 
@@ -429,7 +429,7 @@ def test_24_bit_bitfields_with_a_zero_color_mask_is_an_error(info_size,
     _pillow_refuses(blob)
     ic = _imagecodecs()
     if ic is not None:
-        with pytest.raises(Exception, match="16 or 32"):
+        with pytest.raises(Exception, match="16 or 32|BMP_INVALID_HEADER"):
             ic.bmp_decode(blob)
 
 
@@ -475,7 +475,7 @@ def test_paletted_bitfields_is_an_error():
         _decode(bytes(blob))
     ic = _imagecodecs()
     if ic is not None:
-        with pytest.raises(Exception, match="16 or 32"):
+        with pytest.raises(Exception, match="16 or 32|BMP_INVALID_HEADER"):
             ic.bmp_decode(bytes(blob))
 
 
