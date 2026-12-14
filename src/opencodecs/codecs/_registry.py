@@ -391,7 +391,9 @@ register_codec(EmdCodec())
 # ultrahdr — Ultra HDR (gainmap JPEG, ISO 21496)
 # ---------------------------------------------------------------------------
 
-if "opencodecs.codecs._ultrahdr" in sys.modules:
+# The extension is _uhdr. This tested for "_ultrahdr", its name before a
+# rename, so from then on the codec never registered and nothing failed.
+if "opencodecs.codecs._uhdr" in sys.modules:
     from .._ultrahdr_codec import UltraHdrCodec
     register_codec(UltraHdrCodec())
 

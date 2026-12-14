@@ -723,3 +723,23 @@ def test_probe_returns_dimensions_and_metadata():
 def test_decode_garbage_raises():
     with pytest.raises((UhdrError, ValueError, RuntimeError)):
         decode(b"not an ultra-hdr blob, not even close")
+
+
+def test_ultrahdr_codec_registers_and_round_trips():
+    """The ultrahdr codec did not register in 0.7.2 and earlier (the
+    registry and the adapter both named the extension _ultrahdr, its name
+    before a rename), so get_codec("ultrahdr") raised although _uhdr was
+    built. Both encoders read 1.0 as SDR white."""
+    import opencodecs as oc
+    pytest.importorskip("opencodecs.codecs._uhdr")
+    c = oc.get_codec("ultrahdr")
+    assert oc.get_codec("uhdr") is c
+    y, x = np.mgrid[:48, :64]
+    hdr = (0.05 + 3.0 * (x + y) / (48 + 64 - 2))[..., None].repeat(3, -1).astype(np.float32)
+    for fast in (False, True):
+        out = c.decode(c.encode(hdr, fast=fast))
+        assert out.shape == (48, 64, 4) and out.dtype == np.float16
+        err = np.abs(out[..., :3].astype(np.float32) - hdr)
+        assert float(np.median(err / hdr)) < 0.05, fast
+    sdr = c.decode(c.encode(hdr), dtype=np.uint8)
+    assert sdr.shape == (48, 64, 3) and sdr.dtype == np.uint8

@@ -37,7 +37,7 @@ evidence = ["src/opencodecs/_zfp_codec.py:_decode_parallel", "src/opencodecs/_b2
 
 [[family]]
 id = "still_and_progressive"
-members = ["png", "jpeg", "mozjpeg", "jpeg2k", "htj2k", "jpegls", "rgbe", "bmp", "qoi", "brunsli"]
+members = ["png", "jpeg", "mozjpeg", "jpeg2k", "htj2k", "jpegls", "rgbe", "bmp", "qoi", "brunsli", "ultrahdr"]
 scope = "Share destination contracts and independently encoded container work now. Rows, native callbacks, and progressive passes require explicit format adapters, not generic slicing."
 evidence = ["src/opencodecs/codecs/_png.pyx:decode", "src/opencodecs/codecs/_jpeg2k.pyx:decode_region", "src/opencodecs/codecs/_brunsli.pyx:_sink_write"]
 
@@ -77,11 +77,6 @@ evidence = ["src/opencodecs/_imaris.py:ImarisReader"]
 id = "dicomweb"
 scope = "Digital Imaging and Communications in Medicine web frame client"
 evidence = ["src/opencodecs/_dicomweb.py:DicomwebClient"]
-
-[[adapter]]
-id = "ultrahdr"
-scope = "Ultra high dynamic range adapter outside the codec manifest"
-evidence = ["src/opencodecs/_ultrahdr_codec.py:UltraHdrCodec"]
 
 [[work]]
 id = "correctness"
@@ -277,7 +272,7 @@ priority = 3
 state = "complete"
 pilots = []
 followups = []
-investigate = ["png", "jpeg", "mozjpeg", "rgbe", "bmp", "htj2k", "qoi", "jpegls", "webp", "avif", "heif", "adapter:ultrahdr"]
+investigate = ["png", "jpeg", "mozjpeg", "rgbe", "bmp", "htj2k", "qoi", "jpegls", "webp", "avif", "heif", "ultrahdr"]
 depends_on = ["incremental_bytes", "output_sinks"]
 current = "PNG implements native row decode/encode and sparse Adam7 pass updates. Every other named target has a source-grounded callable-interface assessment and explicit prerequisites; no eager-output slicing is presented as streaming."
 action = "Start with a PNG session design that distinguishes provisional interlace passes from final rows. Audit each remaining binding before promoting it to an integration target."

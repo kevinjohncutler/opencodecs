@@ -67,3 +67,32 @@ def test_extension_list_has_no_duplicates():
     listed = _listed_extensions()
     dupes = sorted({n for n in listed if listed.count(n) > 1})
     assert not dupes, f"duplicate _EXTENSIONS entries: {dupes}"
+
+
+def test_every_built_extension_registers_its_codecs():
+    """Each codec registers when its extension imports. The registry once
+    tested for the Ultra HDR extension under its name before a rename,
+    _ultrahdr, so the ultrahdr codec silently stopped registering while
+    _uhdr itself loaded fine."""
+    import importlib
+    import opencodecs
+    expected = {
+        "_uhdr": "ultrahdr", "_jxl": "jxl", "_zstd": "zstd", "_lz4": "lz4",
+        "_png": "png", "_jpeg": "jpeg", "_webp": "webp", "_tiff": "tiff",
+        "_avif": "avif", "_heif": "heif", "_openjph": "htj2k",
+        "_jpeg2k": "jpeg2k", "_charls": "jpegls", "_blosc2": "blosc2",
+        "_b2nd": "b2nd", "_lerc": "lerc", "_zfp": "zfp", "_sz3": "sz3",
+        "_pcodec": "pcodec", "_sperr": "sperr", "_aec": "aec",
+        "_snappy": "snappy", "_brotli": "brotli", "_gif": "gif",
+        "_qoi": "qoi", "_rgbe": "rgbe", "_bcdec": "bcn", "_mozjpeg": "mozjpeg",
+        "_brunsli": "brunsli", "_rcomp": "rcomp", "_eer": "eer",
+    }
+    missing = []
+    for module, codec in expected.items():
+        try:
+            importlib.import_module(f"opencodecs.codecs.{module}")
+        except ImportError:
+            continue
+        if not opencodecs.has_codec(codec):
+            missing.append(f"{module} -> {codec}")
+    assert not missing, missing

@@ -953,6 +953,22 @@ feasible = "done"
 note = "Full-page and region readers share prediction, bit unpacking and planar-channel placement. Bounded region fetch/decode is available with prefetch and defaults on for HTTPDataSource; local coalesced reads preserve the eager fast path. Seekable writes emit bounded ordered batches. Forward-only writes retain one encoded page by default, with explicit disk spooling available as a memory/throughput tradeoff. Predictor 3 writes are independently validated for supported float layouts."
 
 [[codec]]
+name = "ultrahdr"
+multi_frame = false
+chunked = false
+streaming_decode = false
+parallel_decode = false
+range_reads = false
+pyramid = false
+http = false
+streaming_encode = false
+streaming_output = false
+decode_overlap = false
+writer_buffering = "all"
+feasible = "no"
+note = "This codec did not register in 0.7.2 and earlier: the registry tested for the extension under its name before a rename, _ultrahdr, while the extension is _uhdr, so the codec was missing from list_codecs and open() although _uhdr loaded fine; test_codec_registry now checks every extension against its codec. An Ultra HDR file is two JPEGs, the SDR base and the gain map, in a Multi-Picture Format container, and libultrahdr decodes them whole. Region and range reads would need both JPEGs decoded together with the gain map resampled to the region, which libultrahdr offers no way to ask for. There is one image per file, so no frames; the gain map is a second resolution of one image, not a pyramid of it."
+
+[[codec]]
 name = "vsi"
 multi_frame = true
 chunked = true

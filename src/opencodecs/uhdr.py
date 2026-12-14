@@ -81,6 +81,21 @@ _EXIF_SIG = b"Exif\x00\x00"
 _TIFF_HEADER_LE = b"II*\x00" + struct.pack("<I", 8)  # IFD-0 at offset 8
 
 
+def _jpeg_encode(arr, quality, subsampling=None):
+    """Our own JPEG encoder. These paths called imagecodecs.jpeg_encode,
+    which opencodecs does not depend on, so Ultra HDR encoding failed
+    without imagecodecs installed; ours writes the same bytes."""
+    from .codecs._jpeg import encode
+    if subsampling is None:
+        return encode(arr, quality)
+    return encode(arr, quality, subsampling=subsampling)
+
+
+def _jpeg_decode(data):
+    from .codecs._jpeg import decode
+    return decode(data)
+
+
 def _build_exif_thumbnail_segment(thumb_jpeg: bytes) -> bytes:
     """Wrap a pre-encoded thumbnail JPEG in an EXIF/TIFF APP1 segment.
 
@@ -309,7 +324,7 @@ def encode_native(hdr, sdr=None, *,
     """Fused-Cython fast-path Ultra-HDR encoder.
 
     Computes SDR base + gain map in fused Cython kernels, JPEG-encodes
-    the two layers in parallel via :mod:`imagecodecs`, then hands the
+    the two layers in parallel with opencodecs' JPEG codec, then hands the
     pre-encoded JPEGs to libuhdr's api-4 (:func:`encode_assembled`) for
     container assembly. ~3-4× faster than :func:`encode` on a 2k² float
     HDR raster.
@@ -433,7 +448,6 @@ def encode_native(hdr, sdr=None, *,
     """
     if not _HAVE_BACKEND:
         _missing()
-    import imagecodecs
     import concurrent.futures as _cf
 
     if gain_quality is None:
@@ -513,10 +527,7 @@ def encode_native(hdr, sdr=None, *,
         if lossless:
             from .codecs._jpeg import encode as _oc_jpeg_encode
             return _oc_jpeg_encode(arr, lossless=True)
-        if sdr_subsampling is None:
-            return imagecodecs.jpeg_encode(arr, quality)
-        return imagecodecs.jpeg_encode(
-            arr, quality, subsampling=sdr_subsampling)
+        return _jpeg_encode(arr, quality, sdr_subsampling)
 
     if parallel:
         # A persistent pool of its own: these steps wait on kernels
@@ -531,9 +542,7 @@ def encode_native(hdr, sdr=None, *,
                              gamma=gamma)
         gain_full, metadata = gain_fut.result()
         gain_u8 = _maybe_downscale_gain(gain_full)
-        gainmap_fut = ex.submit(
-            imagecodecs.jpeg_encode, gain_u8, gain_quality,
-            subsampling='440')
+        gainmap_fut = ex.submit(_jpeg_encode, gain_u8, gain_quality, '440')
         base_jpeg = base_fut.result()
         gainmap_jpeg = gainmap_fut.result()
     else:
@@ -546,8 +555,7 @@ def encode_native(hdr, sdr=None, *,
         )
         gain_u8 = _maybe_downscale_gain(gain_full)
         base_jpeg = _encode_base(sdr_arr)
-        gainmap_jpeg = imagecodecs.jpeg_encode(
-            gain_u8, gain_quality, subsampling='440')
+        gainmap_jpeg = _jpeg_encode(gain_u8, gain_quality, '440')
 
     if thumbnail_size is not None and thumbnail_size > 0:
         # Centered-stride decimate the SDR base (and, for UHDR
@@ -565,8 +573,7 @@ def encode_native(hdr, sdr=None, *,
             stride = 1
             off = 0
             thumb_sdr_raster = sdr_arr
-        thumb_sdr_jpeg = imagecodecs.jpeg_encode(
-            thumb_sdr_raster, int(thumbnail_quality))
+        thumb_sdr_jpeg = _jpeg_encode(thumb_sdr_raster, int(thumbnail_quality))
         if thumbnail_hdr:
             # Mini-UHDR thumbnail: stride-decimate the FULL-resolution
             # gain raster with the same centered offset, JPEG-encode at
@@ -591,12 +598,11 @@ def encode_native(hdr, sdr=None, *,
                     thumb_sdr_raster.shape[:2] != (h, w):
                 thumb_sdr_raster = thumb_sdr_raster[:h, :w]
                 thumb_gain_raster = thumb_gain_raster[:h, :w]
-                thumb_sdr_jpeg = imagecodecs.jpeg_encode(
+                thumb_sdr_jpeg = _jpeg_encode(
                     np.ascontiguousarray(thumb_sdr_raster),
                     int(thumbnail_quality))
-            thumb_gain_jpeg = imagecodecs.jpeg_encode(
-                thumb_gain_raster, int(thumbnail_quality),
-                subsampling='440')
+            thumb_gain_jpeg = _jpeg_encode(
+                thumb_gain_raster, int(thumbnail_quality), '440')
             thumb_blob = encode_assembled(
                 base_jpeg=thumb_sdr_jpeg,
                 gainmap_jpeg=thumb_gain_jpeg,
@@ -641,7 +647,7 @@ def decode_native(data, *, parallel=True, dtype=None,
 
     Uses libuhdr to extract the compressed SDR base + gain-map JPEGs +
     metadata (no pixel decode), then decodes both JPEGs in parallel via
-    :mod:`imagecodecs` (libjpeg-turbo SIMD, GIL released) and applies the
+    opencodecs' JPEG codec (libjpeg-turbo SIMD, GIL released) and applies the
     gain map to fp32 HDR in a Cython kernel that uses the same sRGB EOTF
     LUT + polynomial exp2 the encoder uses. Output is cast to ``dtype``
     (default ``float16`` to match :func:`decode`'s convention).
@@ -690,20 +696,13 @@ def decode_native(data, *, parallel=True, dtype=None,
     gainmap_jpeg = info["gainmap_jpeg"]
     metadata = info["gainmap_metadata"]
 
-    # Use opencodecs' own _jpeg decoder when a DCT-domain scale is
-    # requested — imagecodecs.jpeg_decode doesn't expose libjpeg-
-    # turbo's tj3SetScalingFactor knob. At scale=None we keep using
-    # imagecodecs.jpeg_decode to avoid changing the v0.1.7 baseline
-    # (slightly different output-shape conventions for grayscale
-    # input — both ultimately produce the same RGB raster).
-    if scale is not None:
-        from .codecs._jpeg import decode as _jpeg_decode
-        def _decode(b):
-            return _jpeg_decode(b, scale=scale)
-    else:
-        import imagecodecs as _ic
-        def _decode(b):
-            return _ic.jpeg_decode(b)
+    # opencodecs' own JPEG decoder, which takes a DCT-domain scale.
+    # This used imagecodecs.jpeg_decode at full size, which opencodecs
+    # does not depend on, so the decode failed without imagecodecs.
+    from .codecs._jpeg import decode as _oc_jpeg_decode
+
+    def _decode(b):
+        return _oc_jpeg_decode(b) if scale is None else _oc_jpeg_decode(b, scale=scale)
 
     if parallel:
         # A persistent pool of its own: these steps wait on kernels
@@ -718,7 +717,7 @@ def decode_native(data, *, parallel=True, dtype=None,
         sdr_u8 = _decode(base_jpeg)
         gain_u8 = _decode(gainmap_jpeg)
 
-    # imagecodecs returns (H, W) grayscale or (H, W, 3) RGB. Normalize
+    # The JPEG decoder returns (H, W) grayscale or (H, W, 3) RGB. Normalize
     # to a 3-D array with the channel axis last; the kernel expects
     # that shape.
     if sdr_u8.ndim == 2:
@@ -791,7 +790,7 @@ def read_thumbnail_bytes(data) -> bytes | None:
 def read_thumbnail(data):
     """Return the embedded EXIF thumbnail as a decoded uint8 numpy
     array, or ``None`` if no thumbnail is present. Convenience wrapper
-    around :func:`read_thumbnail_bytes` + ``imagecodecs.jpeg_decode``.
+    around :func:`read_thumbnail_bytes` and a JPEG decode.
 
     The thumbnail may itself be an Ultra-HDR file (default for
     ``encode_native(thumbnail_size=N)``) — this function returns only
@@ -801,8 +800,7 @@ def read_thumbnail(data):
     raw = read_thumbnail_bytes(data)
     if raw is None:
         return None
-    import imagecodecs
-    return imagecodecs.jpeg_decode(raw)
+    return _jpeg_decode(raw)
 
 
 def read_thumbnail_hdr(data, *, dtype=None, display_boost=None):
@@ -841,8 +839,7 @@ def read_thumbnail_hdr(data, *, dtype=None, display_boost=None):
     if is_uhdr(raw):
         out = decode_native(raw, dtype=dtype, display_boost=display_boost)
         return out["hdr"]
-    import imagecodecs
-    sdr = imagecodecs.jpeg_decode(raw)
+    sdr = _jpeg_decode(raw)
     return (sdr.astype(np.dtype(dtype), copy=False) / 255.0).astype(
         np.dtype(dtype), copy=False)
 

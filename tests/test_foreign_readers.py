@@ -277,7 +277,16 @@ INPUTS = {
     "rgb_large": lambda: _smooth((256, 320, 3), 255, np.uint8),
     "rgb_odd": lambda: _smooth((255, 321, 3), 255, np.uint8),
     "rgb10": lambda: _smooth((256, 320, 3), 1023, np.uint16),
+    # Linear-light HDR, 1.0 = SDR white, peaking at about 3x it.
+    "hdr_f4": lambda: _smooth((48, 64, 3), 3.0, np.float32) + 0.05,
 }
+
+
+def _ic_ultrahdr(blob, x):
+    """imagecodecs.ultrahdr_decode, whose RGBA float16 output is cut to
+    the color channels we encoded."""
+    import imagecodecs
+    return np.asarray(imagecodecs.ultrahdr_decode(blob), np.float32)[..., :3]
 
 
 # ------------------------------------------------------------------ cases
@@ -361,13 +370,13 @@ CASES = [
     Case("jpeg2k", "rgb", [ic("jpeg2k_decode")], id="jpeg2k-rgb"),
     Case("htj2k", "u16", [ic("htj2k_decode"), ic("jpeg2k_decode")]),
     Case("jpegls", "u16", [ic("jpegls_decode")]),
-    Case("jpeg", "u8", [ic("jpeg8_decode")], kw={"lossless": True},
+    Case("jpeg", "u8", [ic("jpeg_decode")], kw={"lossless": True},
          id="jpeg-lossless"),
     Case("dicomrle", "u16", [_pydicom_rle, ic("dicomrle_decode", DTYPE)]),
 
     # Image formats, lossy settings: within a quality floor.
-    Case("jpeg", "rgb", [ic("jpeg8_decode")], kw={"level": 90}, tol=("psnr", 35)),
-    Case("mozjpeg", "rgb", [ic("jpeg8_decode")], kw={"level": 90}, tol=("psnr", 35)),
+    Case("jpeg", "rgb", [ic("jpeg_decode")], kw={"level": 90}, tol=("psnr", 35)),
+    Case("mozjpeg", "rgb", [ic("jpeg_decode")], kw={"level": 90}, tol=("psnr", 35)),
     Case("brunsli", "rgb", [ic("brunsli_decode")], tol=("psnr", 35)),
     Case("webp", "rgb", [ic("webp_decode")], kw={"level": 90}, tol=("psnr", 30),
          id="webp-lossy"),
@@ -377,6 +386,11 @@ CASES = [
     Case("jxl", "rgb", [ic("jpegxl_decode")], kw={"level": 90}, tol=("psnr", 30),
          id="jxl-level"),
     Case("rgbe", "rgb_f4", [ic("rgbe_decode")], tol=("rgbe", 1 / 128)),
+    # Measured 35.3 dB for both encoders against a 3.05 peak; imagecodecs
+    # decodes our files to exactly the values our decoder returns.
+    Case("ultrahdr", "hdr_f4", [_ic_ultrahdr], tol=("psnr", 32, 3.05)),
+    Case("ultrahdr", "hdr_f4", [_ic_ultrahdr], kw={"fast": True},
+         tol=("psnr", 32, 3.05), id="ultrahdr-fast"),
 
     # The opt-in hardware encoders (opencodecs.backends). Their output
     # goes through the same foreign readers; a host without the GPU or
@@ -389,10 +403,10 @@ CASES = [
          kw={"backend": "nvimgcodec"}, id="htj2k-nvimgcodec"),
     Case("htj2k", "rgb", [ic("htj2k_decode"), ic("jpeg2k_decode")],
          kw={"backend": "nvimgcodec"}, id="htj2k-rgb-nvimgcodec"),
-    Case("jpeg", "rgb", [ic("jpeg8_decode")],
+    Case("jpeg", "rgb", [ic("jpeg_decode")],
          kw={"level": 90, "backend": "nvimgcodec"}, tol=("psnr", 35),
          id="jpeg-nvimgcodec"),
-    Case("jpeg", "u8", [ic("jpeg8_decode")],
+    Case("jpeg", "u8", [ic("jpeg_decode")],
          kw={"level": 90, "backend": "nvimgcodec"}, tol=("psnr", 35),
          id="jpeg-gray-nvimgcodec"),
     Case("heif", "rgb", [ic("heif_decode"), _pillow_heif],
@@ -458,6 +472,11 @@ def _encode(case: Case, x: np.ndarray) -> bytes:
 def _as_array(got, x: np.ndarray) -> np.ndarray:
     if isinstance(got, (bytes, bytearray, memoryview)):
         return np.frombuffer(got, x.dtype).reshape(x.shape)
+    if (isinstance(got, np.ndarray) and got.dtype == np.uint8 and got.ndim == 1
+            and x.dtype != np.uint8 and got.nbytes == x.nbytes):
+        # Byte decoders return a uint8 array since imagecodecs 2026.11.11
+        # (aec_decode returned bytes before).
+        return got.view(x.dtype).reshape(x.shape)
     got = np.asarray(got)
     if got.shape != x.shape:
         got = np.squeeze(got)
