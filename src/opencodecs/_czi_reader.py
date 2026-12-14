@@ -1390,10 +1390,14 @@ class CziReader(Reader):
             return CziReader._decode_jpegxr(
                 view, pixel_type, dtype, out_shape, n_pixels, dest=dest)
 
+        if compression == 7:
+            return CziReader._decode_chunked(
+                view, dtype, out_shape, n_pixels, dest=dest, scratch=scratch)
+
         if compression not in (0, 5):
-            raise CziError(  # pragma: no cover - non-{0,4,5,6} compression rare
+            raise CziError(
                 f"unsupported sub-block compression {compression} "
-                f"(only 0, 4, 5, 6 are implemented)")
+                f"(0, 4, 5, 6 and 7 are implemented)")
 
         out, out_bytes = _payload_destination(dest, dtype, out_shape, n_pixels)
 
@@ -1555,6 +1559,31 @@ class CziReader(Reader):
                 dtype.itemsize, expected_bytes)
         else:  # pragma: no cover - hilo=False rare; Zen always shuffles
             CziReader._zstd_into(payload, out_bytes, expected_bytes)
+        return out
+
+    @staticmethod
+    def _decode_chunked(view, dtype, out_shape, n_pixels, *, dest=None,
+                        scratch=None):
+        """Decode compression 7, libCZI's chunked mode (see _czi_chunked).
+
+        Every chunk decompresses in one native call straight into the
+        tile, or into worker-owned scratch when the chunks are hi/lo
+        packed and need unpacking afterwards.
+        """
+        from . import _czi_chunked
+        out, out_bytes = _payload_destination(dest, dtype, out_shape, n_pixels)
+        expected_bytes = n_pixels * dtype.itemsize
+        try:
+            head = _czi_chunked.parse_header(view)
+            total = sum(head.decompressed)
+            CziReader._check_decoded_size(total, expected_bytes)
+            if head.hilo and scratch is None:
+                scratch = _decode_scratch()
+            _czi_chunked.decode_into(
+                view, out_bytes,
+                scratch.bytes(expected_bytes) if head.hilo else None)
+        except _czi_chunked.ChunkedError as exc:
+            raise CziError(f"CZI chunked sub-block: {exc}") from exc
         return out
 
     # ----- Metadata access -----

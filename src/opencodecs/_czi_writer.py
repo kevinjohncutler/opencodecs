@@ -26,7 +26,9 @@ Scope of v1:
 * uint8 / uint16 / float32 grayscale; mosaic / multi-channel deferred
 * Compression: ``"none"``, ``"zstd"`` (raw stream — CZI compression=5),
   ``"zstdhdr"`` (ZSTDHDR / CZI compression=6, with optional hi-lo
-  byte-plane shuffle as ZEN does)
+  byte-plane shuffle as ZEN does), ``"chunked"`` (CZI compression=7,
+  libCZI's experimental chunked mode: 64 KiB zstd chunks, hi/lo packed
+  for 16-bit pixels)
 * Single scene, single channel per page
 * Minimal XML metadata; callers can pass a richer XML payload
 """
@@ -67,6 +69,7 @@ _CMP_NAME_TO_CODE = {
     "raw":     0,
     "zstd":    5,    # raw zstd stream
     "zstdhdr": 6,    # CZI ZSTDHDR (with optional byte-plane shuffle header)
+    "chunked": 7,    # libCZI's experimental chunked mode (see _czi_chunked)
 }
 
 
@@ -495,10 +498,17 @@ def _build_subblock(
     elif compression_code == 6:
         data = _zstdhdr_encode(pixels, itemsize, hilo, scratch=scratch)
         keep = None
+    elif compression_code == 7:
+        # libCZI packs hi/lo bytes only for 16-bit samples (Gray16, Bgr48),
+        # and at level 3 for the reason _zstdhdr_encode gives.
+        from ._czi_chunked import encode as chunked_encode
+        data = chunked_encode(pixels, level=3, codec="zstd",
+                              hilo=hilo and itemsize == 2)
+        keep = None
     else:
         raise CziWriterError(
             f"unsupported compression code {compression_code} "
-            f"(expected 0, 5, or 6)"
+            f"(expected 0, 5, 6 or 7)"
         )
 
     # Same bytes _pad_segment produced, without concatenating the payload:
