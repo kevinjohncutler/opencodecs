@@ -158,10 +158,10 @@ Quick guidance:
 | `jpegls` | ✓ | ✓ | gray / RGB / RGBA, 2-16 bit, lossless + near-lossless | system CharLS | `.jls` |
 | `avif` | ✓ | ✓ | gray / gray+alpha (4:0:0) / RGB / RGBA, 8/10/12-bit, lossless + lossy (color YUV 4:4:4, identity matrix when lossless); **image sequences** (decode to a frame stack, like `gif`) | libavif | `.avif` |
 | `heif` | ✓ | ✓ | gray / gray+alpha (monochrome) / RGB / RGBA, 8/10/12-bit, lossless + lossy (HEVC, color 4:4:4); **every top-level image**, not just the primary | libheif (+ aomenc) | `.heif`, `.heic` |
-| `jxl` | ✓ | ✓ | gray / RGB / RGBA, P3, HDR, multi-frame | vendored libjxl 0.11.2 | `.jxl` |
+| `jxl` | ✓ | ✓ | gray / RGB / RGBA, P3, HDR, multi-frame | libjxl 0.13.0 (source-built) | `.jxl` |
 | `bcdec` | — | ✓ | BC1-7 / DXT / BPTC GPU textures; band decode + threaded | vendored bcdec.h | `.dds` |
 | `rgbe` | ✓ | ✓ | float32 RGB HDR (Radiance) | vendored rgbe.c | `.hdr` |
-| `ultrahdr` | ✓ | ✓ | float16 / uint8 / uint16 RGBA HDR + SDR | system libultrahdr 1.4.x | `.jpg` (gainmap) |
+| `ultrahdr` | ✓ | ✓ | float linear HDR in; float16 RGBA HDR or uint8 SDR out | libultrahdr 2.0.2 | `.jpg` (gainmap) |
 
 `htj2k` is JPEG-2000 Part 15 (High-Throughput) — same DWT front end
 as classic JPEG-2000 but ~10-20× faster entropy coding. Used by
@@ -180,8 +180,11 @@ plain libjpeg-turbo).
 exponent encoding for high-dynamic-range photography and physically-
 based rendering output. `ultrahdr` is the ISO 21496 gainmap-JPEG
 format — Android Camera's default since A14 and what iOS 18+ reads
-natively. Decode dtype controls the output: `float16` returns linear
-BT.2100 HDR; `uint8` returns the SDR-tonemapped base JPEG.
+natively. Decode returns linear-light float16 RGBA (1.0 = SDR white) at
+the image's full HDR range, in the primaries the file declares (Display P3
+for files this encodes); `dtype=np.uint8` returns the SDR base JPEG.
+`ultrahdr` did not register in 0.7.2 and earlier, through a stale
+extension name; it does now.
 
 #### Opt-in hardware backends
 
@@ -636,7 +639,7 @@ pip install -e .
 
 The build skips cleanly for any system library that's missing — useful
 extensions still build, missing ones print a one-line notice. libjxl
-0.11.2 is auto-built from source via `bench/build_libjxl.sh` and
+0.13.0 is auto-built from source via `bench/build_libjxl.sh` and
 cached under `~/Library/Caches/opencodecs/` (macOS) /
 `~/.cache/opencodecs/` (Linux). See INSTALL.md for the rationale
 (Homebrew/apt builds are 0.5-0.7× slower than a tuned `-O3 + LTO`
@@ -644,11 +647,11 @@ build).
 
 ## Status
 
-- **v0.5.0** on PyPI (October 2026). Every wheel carries the same 40
+- **v0.7.2** on PyPI (October 2026). Every wheel carries the same 40
   compiled extensions, and `ci/check_wheel_contents.py` fails the
   release build if one goes missing.
-- About 4,000 tests locally, including a 40-dataset conformance corpus;
-  CI runs the corpus-independent suite on macOS, Linux and Windows for
+- About 7,700 tests locally, including a 40-dataset conformance corpus;
+  CI runs the corpus-independent suite on macOS, Linux, and Windows for
   Python 3.10 and 3.13.
 - Native readers and writers for the common scientific containers
   (TIFF, BigTIFF, OME-TIFF, CZI, NDTiff, HDF5, JXL, FITS, OME-Zarr v2 +

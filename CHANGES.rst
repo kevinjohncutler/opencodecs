@@ -10,6 +10,98 @@ Versions follow the same ``YYYY.M.D`` cadence as upstream when we
 publish; the entries below cluster work by date rather than by
 release because most of it has shipped continuously to ``main``.
 
+Unreleased
+----------
+
+Catching up with imagecodecs 2026.11.11 and with the libraries the wheels
+bundle. Where imagecodecs changed a default or a keyword, the published
+specification decides; where there is none, opencodecs now does what
+imagecodecs does. Nothing that used to be accepted is silently ignored.
+
+Behavior that changes for existing code:
+
+- ``out=`` on a byte codec's encode or decode returns a view of the bytes
+  written into ``out`` (a NumPy ``out`` gives a uint8 view of its first
+  bytes), as imagecodecs now does, instead of a copy.
+- PNG ``filter`` values 1 to 4 are the filter types of the PNG
+  specification (sub, up, average, Paeth); 5 and higher raise.
+- WebP encode is lossless when no ``level`` is given, and lossy at that
+  quality when one is.
+- Lossless JPEG of uint16 input defaults to 16-bit precision.
+- JPEG 2000 and HTJ2K encode choose sRGB only for unsigned images with 3
+  or 4 samples and gray otherwise; the guess that an image with 3 or 4
+  rows was planar is gone. HTJ2K ``resolutions`` counts resolution levels,
+  and a ``level`` of 1.0 or less is a quantization step.
+- Blosc2 with 1-byte items uses typesize 8, as python-blosc2 does.
+- AEC codes int8 as signed. Quantize ``mode='scale'`` limits ``nsd`` to 0-7
+  for float32 and 0-15 for float64.
+- GIF decode returns RGBA when the first frame uses its transparency
+  index, so transparent pixels are no longer painted opaque.
+- QOI encode writes colorspace byte 0 (sRGB) for RGBA, and takes
+  ``colorspace=``.
+- JPEG 2000 encode marks a single extra sample (the A of RGBA or gray
+  plus alpha) as alpha in the JP2 cdef box, as imagecodecs does, so those
+  files now match imagecodecs byte for byte.
+- JPEG-LS encode uses line interleave for four components, and SPIFF
+  headers are written only with ``spiff=True``, both as imagecodecs
+  2026.11.11 does, so its streams match imagecodecs byte for byte.
+
+New:
+
+- CZI reads and writes the "chunked" compression (mode 7): zstd or LZ4
+  chunks, with optional hi/lo byte packing for 16-bit data, decoded in
+  native batches.
+- Blosc2 takes python-blosc2's ``codec``, ``filters`` and ``filters_meta``,
+  including bytedelta and int_trunc. B2ND takes ``codec`` and a single
+  ``filters`` entry, and raises on options it cannot honor instead of
+  dropping them.
+- PNG writes a cICP chunk from ``primaries`` and ``transfer``. Snappy takes
+  ``level`` (snappy 1.2 and newer). LZ4 frames take ``contentsize``.
+- imagecodecs keywords that used to raise TypeError: JPEG-LS
+  ``bitspersample``, ``planar``, ``transformation`` and ``spiff`` (and
+  ``planar`` on decode); JPEG 2000 ``extrasample`` and, on decode,
+  ``skipres``; HTJ2K ``bitspersample``; AVIF decode ``codec``. JPEG 2000
+  also encodes uint32 and int32 (26-bit precision by default, as in
+  imagecodecs). A lossless encode raises for samples beyond 24 bits,
+  which OpenJPEG does not reconstruct exactly; imagecodecs writes them
+  and they come back wrong.
+- WebP encodes a ``(frames, H, W, C)`` array as an animation, with
+  imagecodecs' ``delay`` (one value, or one per frame here).
+- AVIF: imagecodecs 2026.11.11 adopted the speed 6 default this package
+  introduced in 0.7.2, so default AVIF encodes now match imagecodecs byte
+  for byte (they match at every explicit speed).
+- The ``ultrahdr`` codec registers. In 0.7.2 and earlier it never did,
+  because the registry looked for a module that had been renamed; the
+  ``opencodecs.uhdr`` functions also no longer need imagecodecs installed.
+- packints encode is native: 12-bit 4096 x 4096 in 11 ms instead of
+  207 ms, and an out-of-range sample raises.
+- Quantize BitRound and delta and XOR encode run in one native pass
+  written straight into the output bytes, where they took 3.9x and 1.5x
+  imagecodecs' time; the output bytes are unchanged.
+
+Readers:
+
+- Compressed FITS applies subtractive dither 1 and 2 when dequantizing,
+  marks quantized tiles by ZSCALE (ZQUANTIZ is optional and defaults to
+  no dither), maps ZBLANK to NaN, and decodes HCOMPRESS images deeper than
+  16 bits. Values match astropy to within 1 ulp.
+- SZ3 streams written by SZ3 3.3.2 still decode under 3.4 (except
+  ``ALGO_NOPRED`` ones, which SZ3 3.4 cannot read and which now raise a
+  clear error).
+
+Libraries bundled in the wheels: zlib 1.4, zstd 1.6.0, LZ4 1.11.1, snappy
+1.3.1, Brotli 1.2.1, giflib 6.1.3, libdeflate 1.27, libpng 1.6.59,
+libjpeg-turbo 3.2.1, OpenJPH 0.33.0, c-blosc2 3.9.2, libaom 3.15.3, dav1d
+1.5.5, SVT-AV1 4.3.0, libavif 1.4.2, libde265 1.1.3, libheif 1.23.7,
+libultrahdr 2.0.2, libaec 1.1.8, LERC 4.3.1, SZ3 3.4.0, pcodec 1.1.0,
+CharLS 2.4.5, and libjxl 0.13.0. libultrahdr 2.0.2 contains every patch
+opencodecs carried, so ``patches/libultrahdr`` is gone, and the macOS
+and Windows wheels take libultrahdr and OpenJPH from Homebrew and
+conda-forge instead of building them. Linux wheels now
+encode AVIF (with libaom; they could only decode it before), and build
+snappy instead of taking the distribution's older one. Wheels are built
+for Python 3.14 and 3.15 as well.
+
 0.7.2 (2026-10-05)
 ------------------
 

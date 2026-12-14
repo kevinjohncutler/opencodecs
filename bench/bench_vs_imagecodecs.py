@@ -70,6 +70,9 @@ def inputs() -> dict:
         "g16": g.copy(),                                         # 2048 x 2048 uint16
         "rgb8": rgb8,                                            # 2048 x 2048 x 3
         "f32": (g.astype(np.float32) / 65535.0) * 3.0 - 1.0,
+        "f32_rgb": np.stack([g, g[::-1], g.T], -1).astype(np.float32) / 4096.0 + 0.01,
+        "idx8": (g >> 8).astype(np.uint8),                       # palette indices
+        "i16": g.astype(np.int16),
         "bc1": rng.integers(0, 256, 512 * 512 * 8, dtype=np.uint8).tobytes(),
         "bc7": rng.integers(0, 256, 512 * 512 * 16, dtype=np.uint8).tobytes(),
     }
@@ -119,7 +122,8 @@ def codec_pairs(lib: str) -> dict:
         ("lz4", "u16", {}, {}, "frame format, default level"),
         ("brotli", "u16", dict(level=4), dict(level=4), "level 4"),
         ("blosc2", "u16", dict(level=5, compressor="zstd", typesize=2, shuffle=True),
-         dict(level=5, compressor="zstd", typesize=2, shuffle=1), "zstd, level 5, byte shuffle"),
+         dict(level=5, codec="zstd", typesize=2, filters=["shuffle"]), "zstd, level 5, byte shuffle"),
+        ("gzip", "u16", dict(level=6), dict(level=6), "level 6"),
         ("lzma", "u16_small", dict(level=6), dict(level=6), "level 6"),
         ("bz2", "u16_small", dict(level=9), dict(level=9), "level 9"),
         ("snappy", "u16", {}, {}, ""),
@@ -186,6 +190,94 @@ def codec_pairs(lib: str) -> dict:
             (lambda x, n=icname, kw=ic_kw: getattr(ic, f"{n}_encode")(x, **kw)),
             (lambda b, x, n=icname: getattr(ic, f"{n}_decode")(b)))
 
+    # -- every other codec both packages have ------------------------------
+    import numpy as _np
+    add("isal", "Compression", "ISA-L", "zlib stream, level 1", "u16",
+        lambda x: _oc("deflate").encode(by(x), level=1, backend="isal"),
+        lambda b, x: _oc("deflate").decode(b, backend="isal"),
+        lambda x: ic.isal_encode(by(x), level=1), lambda b, x: ic.isal_decode(b))
+    add("delta_enc", "Filters", "delta", "uint16, distance 1", "u16",
+        lambda x: _oc("delta").encode(x), None,
+        lambda x: ic.delta_encode(x), None)
+    add("xor_enc", "Filters", "XOR", "uint16, distance 1", "u16",
+        lambda x: _oc("xor").encode(x), None,
+        lambda x: ic.xor_encode(x), None)
+    add("floatpred", "Filters", "float predictor", "float32", "f32",
+        lambda x: _oc("floatpred").encode(x),
+        lambda b, x: _oc("floatpred").decode(b, dtype=x.dtype, shape=x.shape),
+        lambda x: ic.floatpred_encode(x),
+        lambda b, x: ic.floatpred_decode(_np.frombuffer(b, x.dtype).reshape(x.shape)))
+    add("packints12_enc", "Filters", "packed integers", "12-bit from uint16", "u16",
+        lambda x: _oc("packints").encode((x >> 4).ravel(), bitspersample=12), None,
+        lambda x: ic.packints_encode((x >> 4).ravel(), 12), None)
+    add("quantize", "Filters", "quantize", "float32, BitRound, 12 bits", "f32",
+        lambda x: _oc("quantize").encode(x, "bitround", 12), None,
+        lambda x: ic.quantize_encode(x, "bitround", 12), None)
+    add("rcomp", "Scientific", "Rice", "int16", "i16",
+        lambda x: _oc("rcomp").encode(x),
+        lambda b, x: _oc("rcomp").decode(b, shape=x.shape, dtype=x.dtype),
+        lambda x: ic.rcomp_encode(x),
+        lambda b, x: ic.rcomp_decode(b, shape=x.shape, dtype=x.dtype))
+    add("aec", "Scientific", "AEC", "uint16, block 16, RSI 128", "g16",
+        lambda x: _oc("aec").encode(x, bits_per_sample=16, block_size=16, rsi=128,
+                                    preprocess=True),
+        lambda b, x: _oc("aec").decode(b, bits_per_sample=16, block_size=16, rsi=128,
+                                       preprocess=True, dtype=x.dtype, shape=x.shape),
+        lambda x: ic.aec_encode(x, bitspersample=16, flags=8, blocksize=16, rsi=128),
+        lambda b, x: _np.frombuffer(ic.aec_decode(b, bitspersample=16, flags=8,
+                                                  blocksize=16, rsi=128),
+                                    x.dtype).reshape(x.shape))
+    add("pcodec", "Scientific", "pcodec", "uint16, default level", "g16",
+        lambda x: _oc("pcodec").encode(x),
+        lambda b, x: _oc("pcodec").decode(b, shape=x.shape, dtype=x.dtype),
+        lambda x: ic.pcodec_encode(x),
+        lambda b, x: ic.pcodec_decode(b, shape=x.shape, dtype=x.dtype))
+    add("sz3", "Scientific", "SZ3", "float32, absolute error 1e-3", "f32",
+        lambda x: _oc("sz3").encode(x, mode="abs", abs_err=1e-3),
+        lambda b, x: _oc("sz3").decode(b, shape=x.shape, dtype=x.dtype),
+        lambda x: ic.sz3_encode(x, mode="abs", abs=1e-3),
+        lambda b, x: ic.sz3_decode(b, shape=x.shape, dtype=x.dtype))
+    add("sperr", "Scientific", "SPERR", "float32, point-wise error 1e-3", "f32",
+        lambda x: _oc("sperr").encode(x, mode="pwe", pwe=1e-3),
+        lambda b, x: _oc("sperr").decode(b),
+        lambda x: ic.sperr_encode(x, 1e-3, "pwe"), lambda b, x: ic.sperr_decode(b))
+    add("zfp_rate", "Scientific", "ZFP", "float32, fixed rate 8", "f32",
+        lambda x: _oc("zfp").encode(x, mode="rate", rate=8),
+        lambda b, x: _oc("zfp").decode(b),
+        lambda x: ic.zfp_encode(x, level=8, mode=ic.ZFP.MODE.FIXED_RATE),
+        lambda b, x: ic.zfp_decode(b))
+    add("lerc_lossy", "Scientific", "LERC", "uint16, max error 1", "g16",
+        lambda x: _oc("lerc").encode(x, max_z_error=1.0),
+        lambda b, x: _oc("lerc").decode(b),
+        lambda x: ic.lerc_encode(x, level=1.0), lambda b, x: ic.lerc_decode(b))
+    add("b2nd", "Scientific", "B2ND", "uint16, zstd 5, bitshuffle", "g16",
+        lambda x: _oc("b2nd").encode(x, level=5, compressor="zstd", shuffle="bit"),
+        lambda b, x: _oc("b2nd").decode(b),
+        lambda x: ic.b2nd_encode(x, level=5, codec="zstd", filters=["bitshuffle"]),
+        lambda b, x: ic.b2nd_decode(b))
+    add("png16", "Image formats", "PNG", "uint16 gray, level 6", "g16",
+        lambda x: _oc("png").encode(x, level=6), lambda b, x: _oc("png").decode(b),
+        lambda x: ic.png_encode(x, level=6), lambda b, x: ic.png_decode(b))
+    add("webp_lossless", "Image formats", "WebP", "RGB uint8, lossless", "rgb8",
+        lambda x: _oc("webp").encode(x, lossless=True), lambda b, x: _oc("webp").decode(b),
+        lambda x: ic.webp_encode(x, lossless=True), lambda b, x: ic.webp_decode(b))
+    add("htj2k", "Image formats", "HTJ2K", "uint16, lossless", "g16",
+        lambda x: _oc("htj2k").encode(x), lambda b, x: _oc("htj2k").decode(b),
+        lambda x: ic.htj2k_encode(x), lambda b, x: ic.htj2k_decode(b))
+    add("avif", "Image formats", "AVIF", "RGB uint8, quality 75, speed 6", "rgb8",
+        lambda x: _oc("avif").encode(x, level=75, lossless=False, speed=6),
+        lambda b, x: _oc("avif").decode(b),
+        lambda x: ic.avif_encode(x, level=75, speed=6), lambda b, x: ic.avif_decode(b))
+    add("gif", "Image formats", "GIF", "2048 x 2048 palette indices", "idx8",
+        lambda x: _oc("gif").encode(x), lambda b, x: _oc("gif").decode(b),
+        lambda x: ic.gif_encode(x), lambda b, x: ic.gif_decode(b))
+    add("bmp", "Image formats", "BMP", "RGB uint8", "rgb8",
+        lambda x: _oc("bmp").encode(x), lambda b, x: _oc("bmp").decode(b),
+        lambda x: ic.bmp_encode(x), lambda b, x: ic.bmp_decode(b))
+    add("rgbe", "Image formats", "Radiance HDR", "float32 RGB, run-length", "f32_rgb",
+        lambda x: _oc("rgbe").encode(x), lambda b, x: _oc("rgbe").decode(b),
+        lambda x: ic.rgbe_encode(x), lambda b, x: ic.rgbe_decode(b))
+
     # -- GPU texture blocks (decode only) -----------------------------------
     for key, fmt in (("bc1", 1), ("bc7", 7)):
         add(key, "Image formats", key.upper(), "2048 x 2048, decode to RGBA", key,
@@ -196,10 +288,11 @@ def codec_pairs(lib: str) -> dict:
 
 LOSSLESS = {"zstd", "deflate", "lz4", "brotli", "blosc2", "lzma", "bz2", "snappy", "lzw",
             "packbits", "bitshuffle", "png", "qoi", "jpeg2k", "jpegls", "jxl_lossless",
-            "lerc", "zfp"}
+            "lerc", "zfp", "gzip", "isal", "floatpred", "rcomp", "aec", "pcodec", "b2nd",
+            "png16", "webp_lossless", "htj2k", "bmp"}
 # Lossy decodes whose two builds round some values differently (by at most
 # one, measured); the table marks them instead of failing them.
-ROUNDING = {"jxl_lossy:decode": "both use libjxl 0.12.0; on Linux about a third of the lossy "
+ROUNDING = {"jxl_lossy:decode": "both use libjxl 0.13.0; on Linux about a third of the lossy "
                                 "output values differ by 1, never more"}
 # Whose decode input is not an encoding of the input array itself.
 RAW_INPUT = {"bc1", "bc7"}
@@ -208,10 +301,11 @@ RAW_INPUT = {"bc1", "bc7"}
 def case_names() -> list[str]:
     """Every (codec, operation) the table measures, in table order."""
     out = []
-    for name, (_, _, _, _, enc, _) in codec_pairs("oc").items():
+    for name, (_, _, _, _, enc, dec) in codec_pairs("oc").items():
         if enc is not None:
             out.append(f"{name}:encode")
-        out.append(f"{name}:decode")
+        if dec is not None:
+            out.append(f"{name}:decode")
     return out
 
 
@@ -260,6 +354,9 @@ def once(case: str, lib: str, data: pathlib.Path) -> dict:
         blob = bytes(enc(x))
         rec["ms"], rec["n"], rec["cpu"] = _time(lambda: enc(x))
         rec["bytes"] = len(blob)
+        if dec is None:                       # an encode-only row
+            rec["check"] = "lossy"
+            return rec
         back = dec(blob, x)
         if name in LOSSLESS:
             want = x.tobytes() if isinstance(x, np.ndarray) else bytes(x)
