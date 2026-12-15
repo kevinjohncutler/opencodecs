@@ -148,9 +148,12 @@ def test_encode_bytes_match_imagecodecs(name):
         assert ours == ref
         out = _codec().decode(ref)
         theirs = imagecodecs.jpegxl_decode(ref)
-        if _lossy(kw):    # lossy decodes may round one level apart
-            assert np.abs(out.astype(float) - theirs).max() <= (
-                1.0 if out.dtype.kind != "f" else 1e-3)
+        if _lossy(kw):
+            # Lossy decodes of one stream round apart by a hair between
+            # builds: one level in uint8, and up to 49 of 65535 measured
+            # for PQ in uint16 on an x86 runner.
+            assert np.abs(out.astype(float) - theirs).max() <= max(
+                1.0 if out.dtype.kind != "f" else 0.0, 1e-3 * _range(a))
         else:
             assert np.array_equal(out, theirs)
         return
