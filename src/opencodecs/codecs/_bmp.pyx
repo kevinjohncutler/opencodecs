@@ -15,9 +15,8 @@ row reversal with optional RGB→BGR channel swap. In Cython we can:
   * Allocate the output bytes object once (PyBytes_FromStringAndSize)
     so there's no ``bytearray`` zero-init and no final ``bytes(out)``
     cast — both unavoidable copies in pure Python.
-  * Write the channel swap in a tight inner loop that the C compiler
-    fully autovectorizes (clang on arm64 generates NEON 16-byte
-    permutes; gcc/clang on x86 generates SSE2/AVX2).
+  * Swap the channels of 24-bit rows eight pixels at a time in 64-bit
+    words (oc_rgbswap.h); the 32-bit paths stay byte loops.
 
 Net result: encode time goes from ~0.5 ms (pure-Python) to ~0.05 ms
 on a 768x512x3 Kodak photo — beats ``imagecodecs.bmp_encode``
@@ -27,6 +26,9 @@ on a 768x512x3 Kodak photo — beats ``imagecodecs.bmp_encode``
 from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AsString
 from libc.stdint cimport int16_t, int32_t, uint8_t, uint16_t, uint32_t
 from libc.string cimport memcpy, memset
+
+cdef extern from "oc_rgbswap.h" nogil:
+    void oc_swap_rb24(uint8_t* dst, const uint8_t* src, size_t npix)
 
 import numpy as np
 cimport numpy as cnp
@@ -94,9 +96,9 @@ cdef void _write_info_header_v1(
 def encode_gray(uint8_t[:, ::1] arr) -> bytes:
     """Encode 2D uint8 grayscale image as 8-bit paletted BMP."""
     cdef:
-        int h = arr.shape[0]
-        int w = arr.shape[1]
-        int stride = ((w + 3) // 4) * 4         # 4-byte row alignment
+        Py_ssize_t h = arr.shape[0]
+        Py_ssize_t w = arr.shape[1]
+        Py_ssize_t stride = ((w + 3) // 4) * 4         # 4-byte row alignment
         int pad = stride - w
         Py_ssize_t pixels_size = <Py_ssize_t> h * stride
         Py_ssize_t palette_size = 256 * 4
@@ -104,7 +106,7 @@ def encode_gray(uint8_t[:, ::1] arr) -> bytes:
         Py_ssize_t total = pix_off + pixels_size
         bytes out
         uint8_t* p
-        int y, x
+        Py_ssize_t y, x
 
     out = PyBytes_FromStringAndSize(NULL, total)
     p = <uint8_t*> PyBytes_AsString(out)
@@ -139,16 +141,16 @@ def encode_gray(uint8_t[:, ::1] arr) -> bytes:
 def encode_bgr24(uint8_t[:, :, ::1] arr) -> bytes:
     """Encode (H, W, 3) uint8 RGB image as 24-bit BMP."""
     cdef:
-        int h = arr.shape[0]
-        int w = arr.shape[1]
-        int row_bytes = w * 3
-        int stride = ((row_bytes + 3) // 4) * 4
+        Py_ssize_t h = arr.shape[0]
+        Py_ssize_t w = arr.shape[1]
+        Py_ssize_t row_bytes = w * 3
+        Py_ssize_t stride = ((row_bytes + 3) // 4) * 4
         Py_ssize_t pixels_size = <Py_ssize_t> h * stride
         Py_ssize_t pix_off = FILE_HEADER_SIZE + INFOHEADER_V1
         Py_ssize_t total = pix_off + pixels_size
         bytes out
         uint8_t* p
-        int y, x
+        Py_ssize_t y, x
 
     if arr.shape[2] != 3:
         raise BmpEncodeError(f'encode_bgr24: expected (H,W,3), got shape {arr.shape}')
@@ -170,10 +172,7 @@ def encode_bgr24(uint8_t[:, :, ::1] arr) -> bytes:
             row = pix + y * stride
             src = &arr[h - 1 - y, 0, 0]
             # RGB -> BGR + zero the padding bytes
-            for x in range(w):
-                row[x*3 + 0] = src[x*3 + 2]
-                row[x*3 + 1] = src[x*3 + 1]
-                row[x*3 + 2] = src[x*3 + 0]
+            oc_swap_rb24(row, src, <size_t> w)
             if stride > row_bytes:
                 memset(row + row_bytes, 0, stride - row_bytes)
     return out
@@ -182,14 +181,14 @@ def encode_bgr24(uint8_t[:, :, ::1] arr) -> bytes:
 def encode_bgra32(uint8_t[:, :, ::1] arr) -> bytes:
     """Encode (H, W, 4) uint8 RGBA image as 32-bit BMP (BITMAPV4HEADER + bitfields)."""
     cdef:
-        int h = arr.shape[0]
-        int w = arr.shape[1]
+        Py_ssize_t h = arr.shape[0]
+        Py_ssize_t w = arr.shape[1]
         Py_ssize_t pixels_size = <Py_ssize_t> h * w * 4
         Py_ssize_t pix_off = FILE_HEADER_SIZE + INFOHEADER_V4
         Py_ssize_t total = pix_off + pixels_size
         bytes out
         uint8_t* p
-        int y, x
+        Py_ssize_t y, x
 
     if arr.shape[2] != 4:
         raise BmpEncodeError(f'encode_bgra32: expected (H,W,4), got shape {arr.shape}')
@@ -221,7 +220,7 @@ def encode_bgra32(uint8_t[:, :, ::1] arr) -> bytes:
     cdef uint8_t* pix = p + pix_off
     cdef uint8_t* row
     cdef uint8_t* src
-    cdef int row_bytes = w * 4
+    cdef Py_ssize_t row_bytes = w * 4
     with nogil:
         for y in range(h):
             row = pix + y * row_bytes
@@ -240,20 +239,18 @@ def decode_bgr24_to_rgb(const uint8_t[::1] src, int width, int height,
 
     Caller has already parsed the BMP headers and provides a flat
     view of the pixel-data region starting at the first row. Handles
-    the bottom-up row flip + BGR->RGB channel swap in a tight C
-    loop with linearly-incrementing dst/src pointers, which clang
-    autovectorizes to NEON ``vld3.u8``/``vst3.u8`` (3-channel
-    deinterleave/interleave) on arm64.
+    the bottom-up row flip, and the BGR->RGB swap of each row with
+    oc_swap_rb24.
     """
     cdef:
-        int row_bytes = width * 3
-        int stride = ((row_bytes + 3) // 4) * 4
+        Py_ssize_t row_bytes = width * 3
+        Py_ssize_t stride = ((row_bytes + 3) // 4) * 4
         Py_ssize_t expected = <Py_ssize_t> height * stride
         cnp.ndarray rgb
         uint8_t* dst
         uint8_t* dst_row
         const uint8_t* row
-        int y, x
+        Py_ssize_t y, x
 
     if src.shape[0] < expected:
         raise BmpEncodeError(
@@ -272,10 +269,7 @@ def decode_bgr24_to_rgb(const uint8_t[::1] src, int width, int height,
             else:
                 row = &src[(height - 1 - y) * stride]
             dst_row = dst + y * row_bytes
-            for x in range(width):
-                dst_row[x*3 + 0] = row[x*3 + 2]   # R = B
-                dst_row[x*3 + 1] = row[x*3 + 1]   # G
-                dst_row[x*3 + 2] = row[x*3 + 0]   # B = R
+            oc_swap_rb24(dst_row, row, <size_t> width)
     return rgb
 
 
@@ -287,8 +281,8 @@ def decode_bgra32_to_rgba(const uint8_t[::1] src, int width, int height,
         cnp.ndarray rgba
         uint8_t* dst
         const uint8_t* row
-        int row_bytes = width * 4
-        int y, x
+        Py_ssize_t row_bytes = width * 4
+        Py_ssize_t y, x
 
     if src.shape[0] < expected:
         raise BmpEncodeError(

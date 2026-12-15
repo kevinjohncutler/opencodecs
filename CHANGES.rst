@@ -91,6 +91,26 @@ New:
 - Quantize BitRound and delta and XOR encode run in one native pass
   written straight into the output bytes, where they took 3.9x and 1.5x
   imagecodecs' time; the output bytes are unchanged.
+- Rows that lagged imagecodecs 2026.11.11 on one platform, measured on
+  the 0.7.2 CI wheels, each with its cause, and every output unchanged:
+
+  - TIFF LZW decode adds each dictionary entry before copying the code's
+    string and refills its bit buffer 8 bytes at a time: 1.35x faster,
+    and single-threaded TIFF LZW reads go from 0.84x tifffile's speed to
+    1.13x (Apple silicon).
+  - Delta and XOR encode: on Linux the fresh output bytes are advised
+    for huge pages as NumPy's arrays are (8193 page faults a call
+    became 528; 16.9 to 5.6 ms), and on Windows the loop is C with
+    restrict pointers, which MSVC vectorizes (15 to 7.2 ms).
+  - SZ3 decode allocates its result after SZ3's own buffers, so glibc no
+    longer gives the heap back and faults it in again on every call
+    (68 to 52.6 ms on Linux).
+  - Packed integers of up to 56 bits unpack with one 8-byte load per
+    sample: 12-bit into uint16 in 14.4 ms instead of 31 on Linux, 1.76x
+    imagecodecs.
+  - 24-bit BMP swaps channels 8 pixels at a time in 64-bit words, or
+    with NEON's interleaved loads where the target has them: 1.9x
+    imagecodecs on Linux, where the byte loop was 0.87x.
 
 Readers:
 

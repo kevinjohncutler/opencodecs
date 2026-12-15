@@ -288,8 +288,8 @@ def decode_framed(data, *, out=None) -> 'np.ndarray':
             raise ValueError("sz3 decode: out= must be C-contiguous")
         out_arr = out
     else:
-        out_arr = np.empty(shape, dtype=dtype)
-    total_elems = <size_t> out_arr.size
+        out_arr = None              # allocated after the decompress; see decode_raw
+    total_elems = <size_t> num
 
     cdef Py_ssize_t header_off = <Py_ssize_t> _HEADER_LEN
     with nogil:
@@ -301,6 +301,8 @@ def decode_framed(data, *, out=None) -> 'np.ndarray':
     if sz_out == NULL:
         raise Sz3Error("SZ_decompress returned NULL")
     try:
+        if out_arr is None:
+            out_arr = np.empty(shape, dtype=dtype)
         memcpy(<void*> out_arr.data, sz_out, total_elems * out_arr.dtype.itemsize)
     finally:
         free_buf(sz_out)
@@ -693,7 +695,14 @@ def decode_raw(data, *, dtype, shape=None, out=None) -> 'np.ndarray':
             raise ValueError("sz3 decode: out= must be C-contiguous")
         out_arr = out
     else:
-        out_arr = np.empty(shape, dtype=dt)
+        # Allocated after SZ_decompress, not before. SZ3 takes its result
+        # and work buffers from the top of the heap; with the output
+        # below them, freeing them leaves the whole top free, glibc trims
+        # it, and the next call takes page faults to grow it again (9341
+        # a call and 68 ms against 50 for imagecodecs on 16 MB of float32,
+        # Linux x86_64). Allocated after, the live output sits above the
+        # freed buffers and the next call reuses them.
+        out_arr = None
     total_elems = <size_t> num
     # SZ_decompress sizes its result from the stream's configuration,
     # which was checked above to hold exactly ``num`` values. Pass the
@@ -708,6 +717,8 @@ def decode_raw(data, *, dtype, shape=None, out=None) -> 'np.ndarray':
     if sz_out == NULL:
         raise Sz3Error("SZ_decompress returned NULL")
     try:
+        if out_arr is None:
+            out_arr = np.empty(shape, dtype=dt)
         memcpy(<void*> out_arr.data, sz_out, total_elems * out_arr.dtype.itemsize)
     finally:
         free_buf(sz_out)

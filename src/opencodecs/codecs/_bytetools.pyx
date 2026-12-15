@@ -21,6 +21,9 @@ cimport cython
 cdef extern from "Python.h":
     const Py_ssize_t PY_SSIZE_T_MAX
 
+cdef extern from "oc_hugepage.h" nogil:
+    void oc_advise_hugepages(void* p, size_t n)
+
 cdef extern from "byteplanes.h" nogil:
     void oc_shuffle(uint8_t* dst, const uint8_t* src, size_t plane,
                     size_t count, size_t k)
@@ -519,23 +522,34 @@ def crc32c(data):
 
 
 
+cdef inline uint64_t _load_be64(const uint8_t* p) noexcept nogil:
+    """Eight bytes as a big-endian integer. Built from shifted bytes so it
+    needs no byte-order test; compilers turn it into one load and a swap."""
+    return ((<uint64_t> p[0] << 56) | (<uint64_t> p[1] << 48) |
+            (<uint64_t> p[2] << 40) | (<uint64_t> p[3] << 32) |
+            (<uint64_t> p[4] << 24) | (<uint64_t> p[5] << 16) |
+            (<uint64_t> p[6] << 8) | <uint64_t> p[7])
+
+
 def unpackints_into(data, out, int bits, Py_ssize_t count,
                     int itemsize, bint little_endian=True):
     """Unpack most-significant-bit-first samples into caller byte storage.
 
-    Up to 56 bits, whole input bytes shift into a 64-bit accumulator and
-    each sample is one shift and mask off its top, with the store loop
-    specialized for the common item sizes. The general form below, which
-    assembles each sample from the bits left in the current byte, measured
-    2 to 5x slower: 16 M 12-bit samples into big-endian uint16 took 130
-    against 31 ms with MSVC 14.51, 80 against 29 with GCC and 77 against
-    21 with Apple Clang, and its time moved 15% between MSVC builds of the
-    same source.
+    Up to 56 bits, each sample while eight bytes remain from its first
+    byte is one 8-byte big-endian load and two shifts at its own bit
+    offset, with no loop or branch per sample; the last few go through a
+    64-bit accumulator that whole bytes shift into. 16 M 12-bit samples
+    into uint16 take 14.4 ms with GCC this way, against 31 ms through the
+    accumulator alone and 25.3 ms for imagecodecs (Linux x86_64). The
+    general form at the end, which assembles each sample from the bits
+    left in the current byte, measured 2 to 5x slower again (130 ms with
+    MSVC 14.51, 80 with GCC, 77 with Apple Clang) and serves widths over
+    56 bits.
     """
     cdef const uint8_t[::1] source = data
     cdef uint8_t[::1] target = out
-    cdef Py_ssize_t i, byte_index = 0, dest_index
-    cdef int bit_index = 0, left, take, j, nacc = 0
+    cdef Py_ssize_t i, byte_index = 0, dest_index, nfast = 0, bitpos
+    cdef int bit_index = 0, left, take, j, nacc = 0, drop
     cdef uint64_t value, acc = 0, mask
     cdef const uint8_t* s
     cdef uint8_t* d
@@ -550,14 +564,52 @@ def unpackints_into(data, out, int bits, Py_ssize_t count,
     if count == 0:
         return out
     if bits <= 56:
-        # The accumulator holds at most bits + 7 <= 63 unread bits, and it
-        # reads exactly the (count * bits + 7) // 8 bytes checked above.
         s = &source[0]
         d = &target[0]
         mask = ((<uint64_t> 1) << bits) - 1
+        drop = 64 - bits
+        # Sample i starts at byte (i * bits) >> 3 and, being at most 56
+        # bits at a bit offset under 8, ends within the 8 bytes from
+        # there; the fast loop takes every sample whose 8 bytes are all
+        # in the input.
+        if source.shape[0] >= 8:
+            nfast = min(count, ((source.shape[0] - 8) * 8) // bits + 1)
         with nogil:
             if itemsize == 2 and not little_endian:
-                for i in range(count):
+                for i in range(nfast):
+                    bitpos = i * bits
+                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    d[2 * i] = <uint8_t> (value >> 8)
+                    d[2 * i + 1] = <uint8_t> value
+            elif itemsize == 2:
+                for i in range(nfast):
+                    bitpos = i * bits
+                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    d[2 * i] = <uint8_t> value
+                    d[2 * i + 1] = <uint8_t> (value >> 8)
+            elif itemsize == 1:
+                for i in range(nfast):
+                    bitpos = i * bits
+                    d[i] = <uint8_t> ((_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop)
+            else:
+                for i in range(nfast):
+                    bitpos = i * bits
+                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    for j in range(itemsize):
+                        d[i * itemsize + (j if little_endian else itemsize - 1 - j)] = <uint8_t> (value >> (8 * j))
+            # The rest through the accumulator, started at sample nfast:
+            # the unread bits of its first byte, if it starts mid-byte.
+            # The accumulator then holds at most bits + 7 <= 63 unread
+            # bits and reads exactly the (count * bits + 7) // 8 bytes
+            # checked above.
+            bitpos = nfast * bits
+            byte_index = bitpos >> 3
+            if bitpos & 7:
+                acc = s[byte_index]
+                byte_index += 1
+                nacc = 8 - <int> (bitpos & 7)
+            if itemsize == 2 and not little_endian:
+                for i in range(nfast, count):
                     while nacc < bits:
                         acc = (acc << 8) | s[byte_index]
                         byte_index += 1
@@ -567,7 +619,7 @@ def unpackints_into(data, out, int bits, Py_ssize_t count,
                     d[2 * i] = <uint8_t> (value >> 8)
                     d[2 * i + 1] = <uint8_t> value
             elif itemsize == 2:
-                for i in range(count):
+                for i in range(nfast, count):
                     while nacc < bits:
                         acc = (acc << 8) | s[byte_index]
                         byte_index += 1
@@ -577,7 +629,7 @@ def unpackints_into(data, out, int bits, Py_ssize_t count,
                     d[2 * i] = <uint8_t> value
                     d[2 * i + 1] = <uint8_t> (value >> 8)
             elif itemsize == 1:
-                for i in range(count):
+                for i in range(nfast, count):
                     while nacc < bits:
                         acc = (acc << 8) | s[byte_index]
                         byte_index += 1
@@ -585,7 +637,7 @@ def unpackints_into(data, out, int bits, Py_ssize_t count,
                     nacc -= bits
                     d[i] = <uint8_t> ((acc >> nacc) & mask)
             else:
-                for i in range(count):
+                for i in range(nfast, count):
                     while nacc < bits:
                         acc = (acc << 8) | s[byte_index]
                         byte_index += 1
@@ -1044,35 +1096,15 @@ def bitround_encode(values, int zero_bits, fill_bits=None):
 # Delta / XOR encode straight into the output bytes.
 # ---------------------------------------------------------------------------
 
-ctypedef fused _udiff_t:
-    uint8_t
-    uint16_t
-    uint32_t
-    uint64_t
-
-
-@cython.boundscheck(False)
-@cython.wraparound(False)
-cdef void _diff_rows(const _udiff_t* src, _udiff_t* dst, Py_ssize_t rows,
-                     Py_ssize_t n, Py_ssize_t dist,
-                     bint use_xor) noexcept nogil:
-    # Unsigned operands, so the difference wraps like the format's
-    # modular arithmetic for every width and signedness; one loop per
-    # operation so each vectorizes on its own.
-    cdef Py_ssize_t r, i, head = dist if dist < n else n
-    cdef const _udiff_t* s
-    cdef _udiff_t* d
-    for r in range(rows):
-        s = src + r * n
-        d = dst + r * n
-        for i in range(head):
-            d[i] = s[i]
-        if use_xor:
-            for i in range(head, n):
-                d[i] = s[i] ^ s[i - dist]
-        else:
-            for i in range(head, n):
-                d[i] = <_udiff_t> (s[i] - s[i - dist])
+cdef extern from "oc_predict.h" nogil:
+    void oc_diff_rows_u8(const uint8_t* src, uint8_t* dst, Py_ssize_t rows,
+                         Py_ssize_t n, Py_ssize_t dist, int use_xor)
+    void oc_diff_rows_u16(const uint16_t* src, uint16_t* dst, Py_ssize_t rows,
+                          Py_ssize_t n, Py_ssize_t dist, int use_xor)
+    void oc_diff_rows_u32(const uint32_t* src, uint32_t* dst, Py_ssize_t rows,
+                          Py_ssize_t n, Py_ssize_t dist, int use_xor)
+    void oc_diff_rows_u64(const uint64_t* src, uint64_t* dst, Py_ssize_t rows,
+                          Py_ssize_t n, Py_ssize_t dist, int use_xor)
 
 
 def predict_encode(values, Py_ssize_t dist=1, bint use_xor=False):
@@ -1082,7 +1114,9 @@ def predict_encode(values, Py_ssize_t dist=1, bint use_xor=False):
 
     The same values ``_predictor_codec._predict`` computes, without the
     intermediate array and its copy into bytes, which made encode take
-    1.5x imagecodecs' time on 32 MB of uint16.
+    1.5x imagecodecs' time on 32 MB of uint16. The bytes are advised for
+    huge pages before the first write (oc_hugepage.h), which took the
+    Linux encode of that input from 16.9 to 5.6 ms, imagecodecs' time.
     """
     cdef Py_ssize_t rows = values.shape[0]
     cdef Py_ssize_t n = values.shape[1]
@@ -1097,22 +1131,23 @@ def predict_encode(values, Py_ssize_t dist=1, bint use_xor=False):
         raise ValueError(f"dist must be >= 1, got {dist}")
     if rows == 0 or n == 0:
         return out
+    oc_advise_hugepages(d, <size_t> (rows * n * itemsize))
     if itemsize == 1:
         v8 = values
         with nogil:
-            _diff_rows(&v8[0, 0], <uint8_t*> d, rows, n, dist, use_xor)
+            oc_diff_rows_u8(&v8[0, 0], <uint8_t*> d, rows, n, dist, use_xor)
     elif itemsize == 2:
         v16 = values
         with nogil:
-            _diff_rows(&v16[0, 0], <uint16_t*> d, rows, n, dist, use_xor)
+            oc_diff_rows_u16(&v16[0, 0], <uint16_t*> d, rows, n, dist, use_xor)
     elif itemsize == 4:
         v32 = values
         with nogil:
-            _diff_rows(&v32[0, 0], <uint32_t*> d, rows, n, dist, use_xor)
+            oc_diff_rows_u32(&v32[0, 0], <uint32_t*> d, rows, n, dist, use_xor)
     elif itemsize == 8:
         v64 = values
         with nogil:
-            _diff_rows(&v64[0, 0], <uint64_t*> d, rows, n, dist, use_xor)
+            oc_diff_rows_u64(&v64[0, 0], <uint64_t*> d, rows, n, dist, use_xor)
     else:
         raise ValueError(f"predict_encode: unsupported item size {itemsize}")
     return out

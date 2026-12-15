@@ -144,7 +144,9 @@ def codec_pairs(lib: str) -> dict:
         return _tiff
     add("lzw", "TIFF compression", "LZW", "TIFF flavor", "u8",
         lambda x: oc_tiff().lzw_encode(by(x)), lambda b, x: oc_tiff().lzw_decode(b, x.nbytes),
-        lambda x: ic.lzw_encode(by(x)), lambda b, x: ic.lzw_decode(b))
+        # Both told the decoded size, as a TIFF reader knows it; without
+        # it imagecodecs grows its output buffer and loses time to that.
+        lambda x: ic.lzw_encode(by(x)), lambda b, x: ic.lzw_decode(b, out=x.nbytes))
     add("packbits", "TIFF compression", "PackBits", "", "u8",
         None, lambda b, x: oc_tiff().packbits_decode(b, x.nbytes),
         lambda x: ic.packbits_encode(by(x)), lambda b, x: ic.packbits_decode(b))
@@ -484,7 +486,9 @@ def summarize(path: pathlib.Path) -> tuple[dict, dict]:
                 entry[f"{lib}_bytes"] = rs[0]["bytes"]
         if "error" not in entry:
             entry["speedup"] = entry["ic"] / entry["oc"]
-            if case.endswith(":decode"):
+            if case.endswith(":decode") or case.split(":")[0] in SAME_STREAM:
+                # Decodes, and encode-only rows whose streams must match,
+                # compare their output digests.
                 entry["same"] = entry["oc_check"] == entry["ic_check"] and len(entry["oc_check"]) == 1
             else:
                 entry["same"] = all(c in ("lossless", "lossy") for c in entry["oc_check"] + entry["ic_check"])
