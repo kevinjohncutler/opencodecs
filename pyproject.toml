@@ -172,12 +172,13 @@ test-requires = ["pytest", "tifffile>=2024.5.10", "h5py", "numcodecs", "zarr"]
 # cmd.exe and POSIX shells disagree on single-quote semantics).
 test-command = "pytest -q {project}/tests/test_unified_api.py {project}/tests/test_optional_backend.py"
 
-# h5py publishes no CPython 3.15 wheel yet and does not build from source
-# in the cibuildwheel test environment; the two smoke-test files do not
-# use it.
+# h5py and numcodecs (and so zarr) publish no CPython 3.15 wheels yet and
+# do not build from source in the cibuildwheel test environment (h5py
+# needs HDF5; numcodecs' Windows build needs an assembler meson cannot
+# find). The two smoke-test files use none of them.
 [[tool.cibuildwheel.overrides]]
 select = "cp315-*"
-test-requires = ["pytest", "tifffile>=2024.5.10", "numcodecs", "zarr"]
+test-requires = ["pytest", "tifffile>=2024.5.10"]
 
 [tool.cibuildwheel.linux]
 # manylinux_2_28 = AlmaLinux 8. EPEL covers most of the codec libs, and
