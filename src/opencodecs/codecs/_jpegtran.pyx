@@ -56,6 +56,7 @@ cdef extern from "oc_jpegtran.h" nogil:
     void oc_jt_close(oc_jt *ctx)
     long long oc_jt_merge(const oc_jt_input *input, oc_jt_alloc alloc,
                           void *actx, char *msg)
+    const char *oc_jt_version()
 
 try:
     from opencodecs.codecs._jpeg import JpegError
@@ -70,6 +71,13 @@ _COLORSPACES = {
 }
 _COPY = {"none": OC_JT_COPY_NONE, "comments": OC_JT_COPY_COMMENTS,
          "icc": OC_JT_COPY_ICC, "all": OC_JT_COPY_ALL}
+
+
+def version() -> str:
+    """The libjpeg this extension was built against, e.g.
+    ``'libjpeg_turbo 3.2.1'``, as imagecodecs.jpeg_version() names it
+    before the slash."""
+    return oc_jt_version().decode()
 
 
 def _colorspace(value):

@@ -22,7 +22,11 @@ if not hasattr(imagecodecs, "jpeg_transcode"):
 
 from opencodecs.codecs._jpeg import JpegError  # noqa: E402
 
-_SAME_LIBJPEG = imagecodecs.jpeg_version().split("/")[0] == "libjpeg_turbo 3.2.1"
+from opencodecs.codecs import _jpegtran  # noqa: E402
+
+# The same libjpeg-turbo release on both sides is what makes byte-for-byte
+# equality the right test; otherwise the decoded images are compared.
+_SAME_LIBJPEG = imagecodecs.jpeg_version().split("/")[0] == _jpegtran.version()
 
 
 def _image(shape, seed=0):

@@ -24,6 +24,10 @@ import pytest
 
 import opencodecs as oc
 
+from _ic_reference import skip_if_old_imagecodecs  # noqa: E402
+
+pytestmark = skip_if_old_imagecodecs
+
 _jxl = pytest.importorskip("opencodecs.codecs._jxl")
 imagecodecs = pytest.importorskip("imagecodecs")
 if not hasattr(imagecodecs, "jpegxl_encode"):

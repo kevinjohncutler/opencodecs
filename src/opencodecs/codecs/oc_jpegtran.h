@@ -113,6 +113,10 @@ typedef uint8_t *(*oc_jt_alloc)(void *ctx, size_t size);
 long long oc_jt_merge(const oc_jt_input *input, oc_jt_alloc alloc,
                       void *actx, char *msg);
 
+/* The libjpeg this was compiled against, as imagecodecs.jpeg_version()
+ * names it before the slash: "libjpeg_turbo 3.2.1". */
+const char *oc_jt_version(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -23,6 +23,8 @@ include src/opencodecs/codecs/isal_shim.c
 include src/opencodecs/codecs/webp_shim.c
 include src/opencodecs/codecs/jpegxr_shim.c
 include src/opencodecs/codecs/openjph_shim.cpp
+include src/opencodecs/codecs/oc_jpegtran.c
+include src/opencodecs/codecs/oc_sync.c
 recursive-include 3rdparty *.c *.h *.hpp *.md *.rst *.txt *.toml *.json
 
 # Drop the cythonize() output that setuptools picked up from

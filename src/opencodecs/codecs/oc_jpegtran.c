@@ -1925,3 +1925,17 @@ int oc_jt_stitch(oc_jt *ctx, uint8_t **out, size_t *outsize, char *msg)
     *outsize = total;
     return OC_JT_OK;
 }
+
+/* ------------------------------------------------------------------------ */
+
+#define OC_STR2(x) #x
+#define OC_STR(x) OC_STR2(x)
+
+const char *oc_jt_version(void)
+{
+#ifdef LIBJPEG_TURBO_VERSION
+    return "libjpeg_turbo " OC_STR(LIBJPEG_TURBO_VERSION);
+#else
+    return "libjpeg " OC_STR(JPEG_LIB_VERSION);
+#endif
+}

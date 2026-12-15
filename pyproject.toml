@@ -76,7 +76,10 @@ reference = [
     "brotli",         # Brotli
     "cramjam",        # Snappy raw and framed
     "lerc",           # LERC
-    "zfpy",           # ZFP
+    # numcodecs reads zfpy's version as dotted integers and fails to
+    # import at all on the 1.0.1.post0 release, which takes pytest's
+    # plugin loading (and every test) down with it.
+    "zfpy!=1.0.1.post0",  # ZFP
     "pcodec",         # pcodec
     "ocf-blosc2",     # Blosc2 in zarr (no zarr spec defines it)
     "qoi",            # QOI
@@ -168,6 +171,13 @@ test-requires = ["pytest", "tifffile>=2024.5.10", "h5py", "numcodecs", "zarr"]
 # needed (which avoids cross-shell single-vs-double-quote pain — Windows
 # cmd.exe and POSIX shells disagree on single-quote semantics).
 test-command = "pytest -q {project}/tests/test_unified_api.py {project}/tests/test_optional_backend.py"
+
+# h5py publishes no CPython 3.15 wheel yet and does not build from source
+# in the cibuildwheel test environment; the two smoke-test files do not
+# use it.
+[[tool.cibuildwheel.overrides]]
+select = "cp315-*"
+test-requires = ["pytest", "tifffile>=2024.5.10", "numcodecs", "zarr"]
 
 [tool.cibuildwheel.linux]
 # manylinux_2_28 = AlmaLinux 8. EPEL covers most of the codec libs, and
