@@ -59,6 +59,11 @@ CATALOG = {
         'if sys.platform == "darwin":':
             "a copy off such a mount inherits com.apple.quarantine",
     },
+    "src/opencodecs/codecs/oc_load.h": {
+        "#if !defined(OC_LOAD_BSWAP64) && defined(_MSC_VER)":
+            "MSVC has no __builtin_bswap64 and keeps an OR of shifted bytes as "
+            "eight byte loads, so its byte swap is _byteswap_uint64",
+    },
     "src/opencodecs/codecs/oc_readfiles.h": {
         "#ifdef _WIN32":
             "Windows opens a path as UTF-16 (_wopen, as os.open does there) and "

@@ -522,13 +522,8 @@ def crc32c(data):
 
 
 
-cdef inline uint64_t _load_be64(const uint8_t* p) noexcept nogil:
-    """Eight bytes as a big-endian integer. Built from shifted bytes so it
-    needs no byte-order test; compilers turn it into one load and a swap."""
-    return ((<uint64_t> p[0] << 56) | (<uint64_t> p[1] << 48) |
-            (<uint64_t> p[2] << 40) | (<uint64_t> p[3] << 32) |
-            (<uint64_t> p[4] << 24) | (<uint64_t> p[5] << 16) |
-            (<uint64_t> p[6] << 8) | <uint64_t> p[7])
+cdef extern from "oc_load.h" nogil:
+    uint64_t oc_load_be64(const uint8_t* p)
 
 
 def unpackints_into(data, out, int bits, Py_ssize_t count,
@@ -578,23 +573,23 @@ def unpackints_into(data, out, int bits, Py_ssize_t count,
             if itemsize == 2 and not little_endian:
                 for i in range(nfast):
                     bitpos = i * bits
-                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    value = (oc_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
                     d[2 * i] = <uint8_t> (value >> 8)
                     d[2 * i + 1] = <uint8_t> value
             elif itemsize == 2:
                 for i in range(nfast):
                     bitpos = i * bits
-                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    value = (oc_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
                     d[2 * i] = <uint8_t> value
                     d[2 * i + 1] = <uint8_t> (value >> 8)
             elif itemsize == 1:
                 for i in range(nfast):
                     bitpos = i * bits
-                    d[i] = <uint8_t> ((_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop)
+                    d[i] = <uint8_t> ((oc_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop)
             else:
                 for i in range(nfast):
                     bitpos = i * bits
-                    value = (_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
+                    value = (oc_load_be64(s + (bitpos >> 3)) << (bitpos & 7)) >> drop
                     for j in range(itemsize):
                         d[i * itemsize + (j if little_endian else itemsize - 1 - j)] = <uint8_t> (value >> (8 * j))
             # The rest through the accumulator, started at sample nfast:
