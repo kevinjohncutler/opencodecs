@@ -122,10 +122,14 @@ New:
     .lzma, several streams, stream padding, trailing data, and encoding.
   - The macOS wheels build zstd, lz4, c-blosc2, libaec, zfp and OpenJPH
     from source (-O3, LTO, -mcpu=apple-m1) instead of taking Homebrew's,
-    where ZFP encode ran at 0.70x imagecodecs, AEC encode 0.74x, SZ3
-    encode 0.76x and HTJ2K decode 0.77x; the same builds measure at
-    parity on the same Mac. SZ3 now links the zstd the wheel builds,
-    not a second copy from Homebrew.
+    where ZFP encode ran at 0.72x imagecodecs, AEC encode 0.75x and HTJ2K
+    decode 0.78x; the CI wheel built this way measures 1.00x, 1.03x and
+    1.02x. SZ3 now links the zstd the wheel builds, not a second copy
+    from Homebrew.
+  - SZ3 encode on macOS ran at 0.76x imagecodecs because Apple clang 17
+    (Xcode 16) called SZ3's per-point quantize function out of line. A
+    patch in ``patches/SZ3`` forces it inline; compression takes 25.4 ms
+    instead of 31.7 ms and writes the same bytes.
 
 Readers:
 

@@ -74,7 +74,7 @@ jobs:
           # build script edits. The single mount holds libjxl +
           # libjpeg-turbo + c-blosc2 + anything else build_codec_libs.sh
           # writes there.
-          key: cibw-codec-libs-v${{ env.CACHE_VERSION }}-${{ runner.os }}-${{ matrix.cell.archs_linux }}-${{ env.LIBJXL_VERSION }}-${{ hashFiles('bench/build_libjxl.sh', 'bench/build_codec_libs.sh') }}
+          key: cibw-codec-libs-v${{ env.CACHE_VERSION }}-${{ runner.os }}-${{ matrix.cell.archs_linux }}-${{ env.LIBJXL_VERSION }}-${{ hashFiles('bench/build_libjxl.sh', 'bench/build_codec_libs.sh', 'patches/**') }}
 
       # 2. cibuildwheel's own pip cache (per-OS so manylinux container
       #    doesn't share with macOS/Windows). Speeds up the metadata

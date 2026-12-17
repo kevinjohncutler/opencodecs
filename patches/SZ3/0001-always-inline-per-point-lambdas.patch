@@ -1,0 +1,49 @@
+Force SZ3's per-point interpolation lambdas inline.
+
+InterpolationDecomposition passes a lambda that quantizes one value to
+interpolation(), which calls it for every data point. Apple clang 17
+(Xcode 16.4) and LLVM 19 keep that lambda out of line, so each point
+pays a call with a full stack frame; SZ3 compression of a 2048 x 2048
+float32 array at abs error 1e-3 takes 31.7 ms instead of 24.2 ms.
+Apple clang 21 inlines it on its own. The compressed bytes are the same
+either way.
+
+diff -ruN a/include/SZ3/decomposition/InterpolationDecomposition.hpp b/include/SZ3/decomposition/InterpolationDecomposition.hpp
+--- a/include/SZ3/decomposition/InterpolationDecomposition.hpp
++++ b/include/SZ3/decomposition/InterpolationDecomposition.hpp
+@@ -86,7 +86,7 @@
+                 }
+                 interpolation(
+                     dec_data, block.get_global_index(), end_idx, interpolators[interp_id],
+-                    [&](size_t /*idx*/, T &d, T pred) { d = quantizer.recover(pred, quant_inds_[quant_index++]); },
++                    [&](size_t /*idx*/, T &d, T pred) ALWAYS_INLINE_LAMBDA { d = quantizer.recover(pred, quant_inds_[quant_index++]); },
+                     direction_sequence_id, stride);
+             }
+         }
+@@ -154,7 +154,7 @@
+ 
+                 interpolation(
+                     data, block.get_global_index(), end_idx, interpolators[interp_id],
+-                    [&](size_t /*idx*/, T &d, T pred) {
++                    [&](size_t /*idx*/, T &d, T pred) ALWAYS_INLINE_LAMBDA {
+                         quant_inds[quant_index++] = (quantizer.quantize_and_overwrite(d, pred));
+                     },
+                     direction_sequence_id, stride);
+diff -ruN a/include/SZ3/def.hpp b/include/SZ3/def.hpp
+--- a/include/SZ3/def.hpp
++++ b/include/SZ3/def.hpp
+@@ -18,6 +18,14 @@
+ #define ALWAYS_INLINE inline
+ #endif
+ 
++// For a lambda, which takes no inline keyword: goes after the parameter list. Without it, Apple clang 17
++// calls the per-point quantize lambda of InterpolationDecomposition out of line, about 30% slower to compress.
++#if defined(__GNUC__) || defined(__clang__)
++#define ALWAYS_INLINE_LAMBDA __attribute__((always_inline))
++#else
++#define ALWAYS_INLINE_LAMBDA
++#endif
++
+ // In nofma(a * b) + c the product is rounded before the add, so the compiler cannot merge them into one
+ // FMA instruction, which rounds only once; otherwise a build with FMA and one without decompress different values.
+ template <class T>

@@ -322,6 +322,20 @@ mark_built() {
     fi
 }
 
+# apply_patches <name> <src>: applies patches/<name>/*.patch to <src> in
+# lexicographic order. fetch_tar keeps an extracted tree across runs, so
+# each patch leaves a marker and is not applied twice.
+apply_patches() {
+    local p dir="$REPO/patches/$1" src="$2"
+    for p in "$dir"/*.patch; do
+        [ -e "$p" ] || continue
+        [ -f "$src/.applied-$(basename "$p")" ] && continue
+        echo "    applying $(basename "$p")" >&2
+        patch -p1 -d "$src" < "$p" >&2
+        touch "$src/.applied-$(basename "$p")"
+    done
+}
+
 # ----------------------------------------------------------------------
 # Per-library build helpers
 # ----------------------------------------------------------------------
@@ -652,17 +666,7 @@ build_openjph() {
     local src
     src=$(fetch_tar openjph "$v" "https://github.com/aous72/OpenJPH/archive/refs/tags/$v.tar.gz")
 
-    # patches/openjph/*.patch is applied in lexicographic order, same
-    # convention as libultrahdr and libjxl.
-    local patch_dir="$REPO/patches/openjph"
-    if [ -d "$patch_dir" ]; then
-        local p
-        for p in "$patch_dir"/*.patch; do
-            [ -e "$p" ] || continue
-            echo "    applying $(basename "$p")"
-            patch -p1 -d "$src" < "$p"
-        done
-    fi
+    apply_patches openjph "$src"
 
     # OJPH_ENABLE_TIFF_SUPPORT pulls in libtiff for their CLI tools,
     # which we do not build; the library itself does not need it.
@@ -1088,6 +1092,9 @@ build_SZ3() {
     echo "==> SZ3 $v"
     local src
     src=$(fetch_tar SZ3 "$v" "https://github.com/szcompressor/SZ3/archive/refs/tags/v$v.tar.gz")
+    # 0001 forces the per-point lambdas inline: Apple clang 17 (Xcode 16)
+    # called them out of line and compressed about 30% slower.
+    apply_patches SZ3 "$src"
     # SZ3 ships with bundled zstd; force external to share the zstd we
     # already built earlier in this script. SZ3 looks for it with a plain
     # find_library, which without a hint finds Homebrew's zstd before the
