@@ -1710,6 +1710,20 @@ extensions = [
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
         language="c",
     ),
+    # Native .xz decode for the lzma codec: liblzma, built from source for
+    # every wheel (bench/build_codec_libs.sh ``xz``). Python's lzma module
+    # links the interpreter's own liblzma.
+    Extension(
+        name="opencodecs.codecs._xz",
+        sources=["src/opencodecs/codecs/_xz.pyx"],
+        include_dirs=[
+            str(PKG_CODECS),
+            *_resolve_include_dirs("lzma.h"),
+        ],
+        library_dirs=_lib_dirs_for_probes(),
+        libraries=[_lib_name("lzma", "liblzma")],
+        language="c",
+    ),
     # AEC (CCSDS 121.0-B-2 adaptive entropy coding): system libaec.
     Extension(
         name="opencodecs.codecs._aec",
@@ -1847,6 +1861,7 @@ _REQUIRED_HEADERS = {
     "opencodecs.codecs._blosc2": ("blosc2.h",),
     "opencodecs.codecs._b2nd":   ("b2nd.h",),
     "opencodecs.codecs._aec":    ("libaec.h",),
+    "opencodecs.codecs._xz":     ("lzma.h",),
     "opencodecs.codecs._lerc":   ("Lerc_c_api.h",),
     "opencodecs.codecs._zfp":    ("zfp.h",),
     "opencodecs.codecs._sz3":    ("SZ3c/sz3c.h",),

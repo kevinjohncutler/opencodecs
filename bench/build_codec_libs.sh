@@ -45,6 +45,7 @@ VERSIONS=(
     # Compression / archival (small, fast to build)
     "zlib            1.4"
     "zstd            1.6.0"
+    "xz              5.8.4"
     "lz4             1.11.1"
     "snappy          1.3.1"
     "brotli          1.2.1"
@@ -861,6 +862,48 @@ build_libheif() {
 }
 
 # ---- libaec (CCSDS adaptive entropy coding) ----------------------------
+# ---- xz (liblzma), for the native lzma decoder --------------------------
+# Python's lzma module links whatever liblzma the interpreter was built
+# with: xz 5.2.5 in the python.org Windows build, where decode ran at 0.82x
+# imagecodecs' speed (which links 5.8.4), and 5.2 in AlmaLinux 8. Only the
+# library is built: no command-line tools, scripts, translations or docs.
+# All three wheels build it, Windows into the conda prefix with the other
+# source-built libraries.
+build_xz() {
+    local v="$(get_version xz)"
+    is_built xz "$v" && { echo "  xz $v already built"; return; }
+    echo "==> xz $v"
+    local src
+    src=$(fetch_tar xz "$v" "https://github.com/tukaani-project/xz/releases/download/v$v/xz-$v.tar.gz")
+    # xz's x86-64 range decoder is GNU inline assembly, compiled only by
+    # GCC and Clang; MSVC gets the C fallback. Measured on Windows against
+    # imagecodecs: 0.94x with an MSVC build, 1.4x with a clang-cl build. So
+    # on Windows, where the other libraries build with MSVC, xz builds with
+    # clang-cl when there is one (GitHub's Windows runners ship LLVM).
+    # Without LTO: clang-cl objects with LTO need LLVM's lld-link, and
+    # CMake would link them with MSVC's link.exe.
+    local cc=()
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            # With .exe, as a Windows path: CMake rejects the bare
+            # /c/.../clang-cl that bash's command -v gives.
+            local clangcl
+            clangcl="$(command -v clang-cl.exe || true)"
+            if [ -z "$clangcl" ] && [ -x "/c/Program Files/LLVM/bin/clang-cl.exe" ]; then
+                clangcl="/c/Program Files/LLVM/bin/clang-cl.exe"
+            fi
+            if [ -n "$clangcl" ]; then
+                clangcl="$(cygpath -m "$clangcl")"
+                cc=(-DCMAKE_C_COMPILER="$clangcl" -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF)
+            fi
+            ;;
+    esac
+    cmake_build "$src" ${cc[@]+"${cc[@]}"} -DXZ_NLS=OFF -DXZ_DOC=OFF \
+        -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF \
+        -DXZ_TOOL_LZMAINFO=OFF -DXZ_TOOL_SCRIPTS=OFF
+    mark_built xz "$v"
+}
+
 build_libaec() {
     local v="$(get_version libaec)"
     is_built libaec "$v" && { echo "  libaec $v already built"; return; }
@@ -1046,8 +1089,22 @@ build_SZ3() {
     local src
     src=$(fetch_tar SZ3 "$v" "https://github.com/szcompressor/SZ3/archive/refs/tags/v$v.tar.gz")
     # SZ3 ships with bundled zstd; force external to share the zstd we
-    # already built earlier in this script.
-    cmake_build "$src" -DBUILD_SZ3_TESTS=OFF -DSZ3_USE_BUNDLED_ZSTD=OFF
+    # already built earlier in this script. SZ3 looks for it with a plain
+    # find_library, which without a hint finds Homebrew's zstd before the
+    # per-user cache prefix zstd installs into on macOS: the wheel then
+    # bundled two libzstd copies, ours for _zstd and brew's for SZ3.
+    # Where zstd has its own prefix (macOS without OPENCODECS_LIBS_PREFIX)
+    # SZ3 also needs that lib directory on its installed rpath, or
+    # @rpath/libzstd does not resolve and delocate rejects the wheel.
+    # CMake adds it while linking but deletes it on install unless it is
+    # in CMAKE_INSTALL_RPATH.
+    local zstd_prefix rpath=()
+    zstd_prefix="$(own_prefix zstd)"
+    if [ "$zstd_prefix" != "$PREFIX" ]; then
+        rpath=(-DCMAKE_INSTALL_RPATH="$zstd_prefix/lib")
+    fi
+    cmake_build "$src" -DBUILD_SZ3_TESTS=OFF -DSZ3_USE_BUNDLED_ZSTD=OFF \
+        -DCMAKE_PREFIX_PATH="$zstd_prefix" ${rpath[@]+"${rpath[@]}"}
     mark_built SZ3 "$v"
 }
 
@@ -1324,6 +1381,7 @@ echo ""
 ORDERED=(
     zlib
     zstd
+    xz
     lz4
     snappy
     brotli
@@ -1362,6 +1420,7 @@ for name in "${ORDERED[@]}"; do
         case "$name" in
             zlib)            build_zlib ;;
             zstd)            build_zstd ;;
+            xz)              build_xz ;;
             lz4)             build_lz4 ;;
             snappy)          build_snappy ;;
             brotli)          build_brotli ;;

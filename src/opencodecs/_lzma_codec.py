@@ -1,4 +1,4 @@
-"""LzmaCodec — LZMA/XZ via Python's stdlib lzma module.
+"""LzmaCodec: LZMA/XZ, with native .xz decode and Python's lzma for the rest.
 
 LZMA achieves higher compression ratios than zstd / deflate at the cost
 of being 5-10x slower to encode. Common file format on Linux (.xz), in
@@ -10,6 +10,13 @@ parallelism for free when used from threaded code.
 
 Defaults to ``preset=6`` (matches ``xz``'s default — a sensible
 speed/ratio balance). Encoded blobs are valid XZ stream format.
+
+Decode of a complete .xz file goes through ``codecs._xz`` when it is
+built: the liblzma the wheel bundles, into a buffer of exactly the
+decompressed size. Python's lzma links the interpreter's own liblzma,
+which in the python.org Windows build is xz 5.2.5, and decoded there at
+0.82x imagecodecs' speed. Everything else (legacy .lzma, trailing data,
+errors) and all encoding use Python's lzma, as before.
 """
 
 from __future__ import annotations
@@ -60,7 +67,28 @@ class LzmaCodec(Codec):
         return _write_dest(out, dest)
 
     def decode(self, src: Any, **opts) -> bytes:
-        return lzma.decompress(_read_src(src))
+        data = _read_src(src)
+        native = _native_xz()
+        if native is not None:
+            out = native.decode_xz(data)
+            if out is not None:
+                return out
+        return lzma.decompress(data)
+
+
+def _native_xz():
+    """The native .xz decoder module, or None where it was not built."""
+    global _NATIVE
+    if _NATIVE is False:
+        try:
+            from .codecs import _xz
+        except ImportError:
+            _xz = None
+        _NATIVE = _xz
+    return _NATIVE
+
+
+_NATIVE = False
 
 
 __all__ = ["LzmaCodec"]

@@ -34,6 +34,7 @@ MUST_SHIP_ALL_PLATFORMS = {
     "_brunsli",
     "_jpegxr",
     "_aec",
+    "_xz",
     "_lerc",
     "_zfp",
     "_bitshuffle",

@@ -111,6 +111,21 @@ New:
   - 24-bit BMP swaps channels 8 pixels at a time in 64-bit words, or
     with NEON's interleaved loads where the target has them: 1.9x
     imagecodecs on Linux, where the byte loop was 0.87x.
+  - The lzma codec decodes a .xz file through ``codecs._xz``, which links
+    the liblzma 5.8.4 the wheel bundles, into a buffer of exactly the
+    decompressed size. Python's lzma module links the interpreter's own
+    liblzma, xz 5.2.5 in the python.org Windows build, where decode ran at
+    0.82x imagecodecs' speed; the Windows wheel's liblzma is built with
+    clang-cl, which compiles xz's x86-64 assembly decoder that MSVC
+    cannot, and decodes at 1.37x imagecodecs. Results and errors are
+    those of Python's lzma, which still handles everything else: legacy
+    .lzma, several streams, stream padding, trailing data, and encoding.
+  - The macOS wheels build zstd, lz4, c-blosc2, libaec, zfp and OpenJPH
+    from source (-O3, LTO, -mcpu=apple-m1) instead of taking Homebrew's,
+    where ZFP encode ran at 0.70x imagecodecs, AEC encode 0.74x, SZ3
+    encode 0.76x and HTJ2K decode 0.77x; the same builds measure at
+    parity on the same Mac. SZ3 now links the zstd the wheel builds,
+    not a second copy from Homebrew.
 
 Readers:
 

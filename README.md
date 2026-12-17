@@ -79,7 +79,7 @@ library is missing — see [INSTALL.md](INSTALL.md).
 | `gzip` | ✓ | ✓ | the deflate engine above (decode: libdeflate when linked, else stdlib zlib) | `.gz` |
 | `none` | ✓ | ✓ | identity (filter-chain placeholder) | — |
 | `bz2` | ✓ | ✓ | stdlib bz2 | `.bz2` |
-| `lzma` | ✓ | ✓ | stdlib lzma | `.xz` |
+| `lzma` | ✓ | ✓ | liblzma (native .xz decode), stdlib lzma for the rest | `.xz` |
 | `snappy` | ✓ | ✓ | system snappy (raw block) | (none) |
 | `snappy_framed` | ✓ | ✓ | system snappy (framing format) | `.sz` |
 | `bitshuffle` | ✓ | ✓ | vendored bitshuffle (filter) | — |

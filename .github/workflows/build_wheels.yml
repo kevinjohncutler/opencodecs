@@ -128,19 +128,25 @@ jobs:
             -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
           brew install --quiet \
             jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg \
-            zstd brotli c-blosc2 lz4 libdeflate \
-            libaec liblerc zfp libultrahdr openjph \
+            brotli libdeflate liblerc libultrahdr \
             rust cmake ninja
-          # libultrahdr and OpenJPH come from brew: libultrahdr 2.0.2
-          # carries every fix we used to patch in, so nothing of ours is
-          # left to build. SZ3 + pcodec + SPERR + brunsli aren't packaged
+          # libultrahdr comes from brew: 2.0.2 carries every fix we used
+          # to patch in. SZ3 + pcodec + SPERR + brunsli aren't packaged
           # by brew; source-build into the per-user opencodecs cache. setup.py
-          # probes that prefix and delocate bundles the resulting dylibs
-          # into the wheel. brunsli vendors brotli internally so no
-          # brew-brotli link dependency. jxrlib (JPEG XR, for CZI) builds
-          # static and links into _jpegxr: brew only bottles it for the
-          # newest macOS.
-          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
+          # probes that prefix ahead of /opt/homebrew and delocate bundles
+          # the resulting dylibs into the wheel. brunsli vendors brotli
+          # internally so no brew-brotli link dependency. jxrlib (JPEG XR,
+          # for CZI) builds static and links into _jpegxr: brew only
+          # bottles it for the newest macOS.
+          #
+          # zstd, lz4, c-blosc2, libaec, zfp and OpenJPH are source-built
+          # too (-O3, LTO, -mcpu=apple-m1), not taken from brew: on the
+          # 0.7.2 wheels brew's builds ran ZFP encode at 0.70x
+          # imagecodecs' speed, AEC encode 0.74x, SZ3 encode (linking
+          # zstd) 0.76x and HTJ2K decode 0.77x, all at parity from these
+          # builds on the same Mac. They are left out of the brew install
+          # so that no bundled brew dylib links a second copy.
+          bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
 
       - name: Miniconda + codec libs (Windows)
         if: runner.os == 'Windows'
@@ -220,7 +226,9 @@ jobs:
           export OPENCODECS_LIBS_PREFIX="${CONDA_PREFIX}/Library"
           echo "=== cmake in PATH ==="; which cmake; cmake --version | head -1
           echo "=== relevant env ==="; env | grep -iE 'LDFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|CMAKE_ARGS|CONDA_TOOLCHAIN|CONDA_BACKUP' || true
-          bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg
+          # xz (liblzma, for the native .xz decoder) builds with clang-cl
+          # from the runner's LLVM: see build_xz in the script for why.
+          bash bench/build_codec_libs.sh --only=xz,SZ3,pcodec,SPERR,brunsli,mozjpeg
 
       # ---------- cibuildwheel ----------
       - name: Build wheels

@@ -225,7 +225,7 @@ before-all = [
     # bench/build_codec_libs.sh into the cached /cibw-jxl-prefix mount.
     # Builds libaom for AVIF encode; skips x265 (GPL), so HEIF is
     # decode-only on Linux.
-    "bash -c 'PATH=$HOME/.cargo/bin:$PATH bash bench/build_codec_libs.sh --only=zstd,lz4,snappy,brotli,libdeflate,isal,giflib,libwebp,openjpeg,libjpeg-turbo,c-blosc2,libde265,libaom,dav1d,libavif,libheif,libaec,lerc,zfp,SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph,CharLS,jxrlib'",
+    "bash -c 'PATH=$HOME/.cargo/bin:$PATH bash bench/build_codec_libs.sh --only=zstd,xz,lz4,snappy,brotli,libdeflate,isal,giflib,libwebp,openjpeg,libjpeg-turbo,c-blosc2,libde265,libaom,dav1d,libavif,libheif,libaec,lerc,zfp,SZ3,pcodec,SPERR,brunsli,mozjpeg,libultrahdr,openjph,CharLS,jxrlib'",
     "bash bench/build_libjxl.sh",
 ]
 # Don't set OPENCODECS_*_PREFIX here — build_wheels.yml's
@@ -236,17 +236,19 @@ before-all = [
 # host shell before cibuildwheel invokes setup.py (cibuildwheel for macOS
 # runs natively, no container).
 #
-# brew supplies: most originals + libaec/liblerc/zfp for Tier 1.
-# rust toolchain installed for pcodec's cargo build; SZ3 + pcodec +
-# SPERR + brunsli are then source-built into the per-user opencodecs
-# cache by bench/build_codec_libs.sh. brunsli vendors brotli as a
+# brew supplies most originals and liblerc. The rust toolchain is for
+# pcodec's cargo build; zstd, lz4, c-blosc2, libaec, zfp, OpenJPH, SZ3,
+# pcodec, SPERR and brunsli are source-built into the per-user
+# opencodecs cache by bench/build_codec_libs.sh. brunsli vendors brotli as a
 # submodule so the brew brotli isn't required at link time.
 before-all = [
     # mozjpeg removed from this brew install — the formula ships libjpeg
     # only, not libturbojpeg, so the _mozjpeg probe couldn't find what it
     # needed. Source-build via build_codec_libs.sh produces both libs.
-    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg zstd brotli c-blosc2 lz4 libdeflate libaec liblerc zfp rust cmake ninja libultrahdr openjph giflib snappy charls isa-l",
-    "bash bench/build_codec_libs.sh --only=SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib",
+    # zstd, lz4, c-blosc2, libaec, zfp and OpenJPH are source-built, not
+    # brewed: see the macOS step in build_wheels.yml for the measurements.
+    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg brotli libdeflate liblerc rust cmake ninja libultrahdr giflib snappy charls isa-l",
+    "bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib",
 ]
 # macos-latest is now macOS 15 (Sequoia) on arm64. Homebrew formulas are
 # compiled for 15.x, so any wheel target lower than 15 fails the delocate
