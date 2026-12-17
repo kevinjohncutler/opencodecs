@@ -134,10 +134,11 @@ New:
     library: the loop that stores each decoded row clamped in 64 bits
     through a runtime stride, which no compiler vectorized. It now clamps
     in the row's own width and has a separate loop for a single
-    component; a 2048 x 2048 uint16 decode takes 16.1 ms instead of 17.7
-    ms with the GCC 14 the Linux wheels use (0.98x imagecodecs). The
-    store loop alone runs 2 to 5 times faster with Apple clang, GCC, and
-    MSVC.
+    component. In the Linux CI wheel a 2048 x 2048 uint16 decode takes
+    16.6 ms instead of 18.8 ms (0.99x imagecodecs). On Windows decode
+    goes from 0.91x to 0.94x and encode, whose row load had the same
+    shape, from 0.90x to 0.94x. The store loop alone runs 2 to 5 times
+    faster with Apple clang, GCC, and MSVC.
 
 Readers:
 

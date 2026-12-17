@@ -307,39 +307,40 @@ thread (`numthreads=1`, `maxworkers=1`); "8 readers" is eight threads each
 reading at once, both on defaults. Each
 number is how many times faster opencodecs is, the median over fresh
 processes alternating the two libraries, on a 20-core Apple silicon Mac
-(tifffile 2026.3.3) and a 64-core x86-64 Linux workstation (tifffile
-2026.5.2), with opencodecs 0.5.0 built as its CI wheels are.
+and a 64-core x86-64 Linux workstation, with tifffile 2026.12.12 and the
+opencodecs CI wheels of commit abb64ed (after 0.7.2).
 
 | 4096 x 4096 uint16 | Mac, 1 reader | Mac, 1 thread | Mac, 8 readers | Linux, 1 reader | Linux, 1 thread | Linux, 8 readers |
 |---|---:|---:|---:|---:|---:|---:|
-| Tiled, deflate + predictor | 3.3x | 1.1x | 3.9x | 4.2x | 1.4x | 10.0x |
-| Tiled, zstd | 4.1x | 1.1x | 5.0x | 4.9x | 1.7x | 9.3x |
-| Tiled, LZW + predictor | 3.9x | 2.2x | 4.7x | 4.0x | 2.4x | 9.6x |
-| Strips, deflate + predictor | 2.0x | 1.0x | 1.9x | 2.9x | 1.4x | 5.0x |
-| Strips, uncompressed | 3.2x | 2.3x | 1.5x | 3.6x | 0.95x (slower) | 0.93x (slower) |
-| 3072 x 3072 uint8, 144 tiles, deflate | 2.2x | 1.0x | 4.6x | 4.4x | 1.3x | 13.2x |
+| Tiled, deflate + predictor | 3.7x | 1.3x | 4.8x | 4.6x | 1.5x | 9.8x |
+| Tiled, zstd | 3.9x | 1.0x | 4.9x | 6.4x | 1.8x | 9.3x |
+| Tiled, LZW + predictor | 4.1x | 1.2x | 5.3x | 5.7x | 1.8x | 10.6x |
+| Strips, deflate + predictor | 2.6x | 1.3x | 2.5x | 3.1x | 1.5x | 5.7x |
+| Strips, uncompressed | 3.2x | 2.4x | 1.4x | 3.3x | 1.0x | 0.91x (slower) |
+| 3072 x 3072 uint8, 144 tiles, deflate | 2.8x | 1.1x | 5.2x | 5.9x | 1.3x | 11.7x |
 
-A tiled deflate image with the predictor takes 6.1 ms against 20.0 ms on
-the Mac and 10.0 ms against 42.4 ms on Linux. Most of the gap is how the
-work is spread: a batch of tiles decompresses, has its predictor undone
+A tiled deflate image with the predictor takes 5.1 ms against 18.8 ms on
+the Mac and 8.9 ms against 40.9 ms on Linux. Most of the gap is how the
+work is spread: a batch of tiles decompresses, has its predictor undone,
 and lands in the output in one native call that releases the GIL once,
 so threads spend their time decoding rather than queuing for it, and
 concurrent readers share the machine instead of each taking all of it.
 Uncompressed strips are a copy for both libraries; opencodecs splits it
 into positioned reads on several threads, and for one thread's worth
 does whichever its kernel does faster: macOS copies out of the file
-mapping, Linux reads. The two Linux cells below 1x are that copy, and a
-tie: alternating in one process, one thread reads the 32 MB in 9.27 ms
-with opencodecs and 9.32 ms with tifffile, against 8.84 ms for a bare
-`readinto` of a new array, so neither library has anything left to
-gain there; across separate processes each cell's interval reaches 1.0.
+mapping, Linux reads. On Linux one thread is a tie (9.5 ms against 9.6
+ms for the 32 MB), and eight concurrent readers are the one cell where
+tifffile is ahead: 17.0 ms against 15.5 ms a read, 0.91x.
 
 ### Codecs against imagecodecs
 
 Each row is one codec operation at the same settings in both packages:
-opencodecs 0.5.0 against imagecodecs 2026.8.16, each otherwise called with
-its defaults, on a 20-core Apple silicon Mac, a 64-core x86-64 Linux
-workstation and a 4-core x86-64 Windows laptop. On Linux every process is
+the opencodecs CI wheels built after 0.7.2 (commit abb64ed on the Mac
+and Linux and 76ea673 on Windows, with the HTJ2K rows everywhere and the
+SZ3 rows on Windows rerun on 1b1f001) against imagecodecs 2026.11.11,
+each otherwise called with its defaults, on a 20-core Apple silicon
+Mac, a 64-core x86-64 Linux workstation, and a 4-core x86-64 Windows
+laptop. On Linux every process is
 pinned to one of the processor's 16 core groups (4 cores, 8 hardware
 threads, one L3 cache): unpinned, a process lands on a different group
 from run to run and one-thread timings move by up to 20% with it. The
@@ -350,76 +351,129 @@ is faster. Both decoders read the same bitstream and must return identical
 output, and each encoder's output must decode back to its input where the
 setting is lossless. The input is a 4096 x 4096 uint16 image with smooth
 structure and noise (32 MB as bytes, 8 MB for lzma and bz2, 16 MB as uint8
-for LZW and PackBits) and 2048 x 2048 crops of it as RGB uint8, uint16 and
+for LZW and PackBits) and 2048 x 2048 crops of it as RGB uint8, uint16, and
 float32. "(opencodecs threaded)" marks a default call that ran on several
-threads where imagecodecs' ran on one.
+threads where imagecodecs' ran on one. "(output differs)" on AVIF decode:
+imagecodecs converts YUV to RGB with libyuv, opencodecs with libavif's
+own converter, which matches the rounded ITU-T H.273 result; the two
+differ by a level or two.
 
 | Codec | Settings | Operation | Mac | Linux | Windows |
 |---|---|---|---:|---:|---:|
 | **Compression** | | | | | |
-| zstd | level 3 | encode | 0.95x | 0.99x | 0.99x |
-| zstd | level 3 | decode | 0.96x | 1.18x | 0.81x |
-| deflate | zlib stream, level 6 | encode | 2.69x | 2.58x | 2.61x |
-| deflate | zlib stream, level 6 | decode | 1.90x | 1.54x | 1.67x |
-| lz4 | frame format, default level | encode | 0.99x | 1.00x | 1.02x |
-| lz4 | frame format, default level | decode | 1.25x | 1.00x | 1.00x |
-| brotli | level 4 | encode | 0.93x | 0.85x | 1.02x |
-| brotli | level 4 | decode | 1.02x | 0.97x | 0.94x |
-| blosc2 | zstd, level 5, byte shuffle | encode | 0.89x | 0.96x | 0.87x |
-| blosc2 | zstd, level 5, byte shuffle | decode | 0.87x | 1.02x | 0.87x |
-| lzma | level 6 | encode | 0.93x | 0.98x | 1.05x |
-| lzma | level 6 | decode | 0.97x | 0.98x | 0.85x |
-| bz2 | level 9 | encode | 1.00x | 1.00x | 1.00x |
-| bz2 | level 9 | decode | 1.00x | 1.00x | 0.99x |
-| snappy |  | encode | 1.00x | 1.00x | 1.01x |
-| snappy |  | decode | 1.26x | 1.00x | 1.01x |
+| zstd | level 3 | encode | 1.04x | 1.00x | 1.08x |
+| zstd | level 3 | decode | 0.95x | 0.99x | 0.96x |
+| deflate | zlib stream, level 6 | encode | 2.66x | 2.30x | 2.47x |
+| deflate | zlib stream, level 6 | decode | 1.93x | 1.40x | 1.74x |
+| lz4 | frame format, default level | encode | 0.98x | 1.00x | 1.00x |
+| lz4 | frame format, default level | decode | 1.02x | 1.00x | 0.99x |
+| brotli | level 4 | encode | 0.94x | 1.00x | 0.96x |
+| brotli | level 4 | decode | 1.05x | 1.00x | 0.85x |
+| blosc2 | zstd, level 5, byte shuffle | encode | 0.99x | 1.03x | 0.96x |
+| blosc2 | zstd, level 5, byte shuffle | decode | 0.84x | 1.10x | 0.85x |
+| gzip | level 6 | encode | 0.97x | 0.97x | 0.92x |
+| gzip | level 6 | decode | 1.03x | 0.93x | 1.04x |
+| lzma | level 6 | encode | 1.25x | 1.00x | 1.04x |
+| lzma | level 6 | decode | 0.97x | 1.00x | 1.36x |
+| bz2 | level 9 | encode | 1.02x | 1.00x | 1.11x |
+| bz2 | level 9 | decode | 0.99x | 0.86x | 0.99x |
+| snappy |  | encode | 0.99x | 1.00x | 1.01x |
+| snappy |  | decode | 0.99x | 1.00x | 1.01x |
+| ISA-L | zlib stream, level 1 | encode | 1.02x | 1.00x | 1.01x |
+| ISA-L | zlib stream, level 1 | decode | 1.01x | 1.00x | 1.34x |
 | **TIFF compression** | | | | | |
-| LZW | TIFF flavor | encode | 1.33x | 1.32x | 1.49x |
-| LZW | TIFF flavor | decode | 3.33x | 3.07x | 2.94x |
-| PackBits |  | decode | 3.32x | 2.81x | 1.52x |
+| LZW | TIFF flavor | encode | 1.07x | 1.10x | 1.10x |
+| LZW | TIFF flavor | decode | 1.09x | 1.34x | 0.98x |
+| PackBits |  | decode | 3.03x | 3.00x | 1.51x |
 | **Filters** | | | | | |
-| delta | uint16, distance 1 | decode | 1.09x | 1.17x | 1.05x |
-| XOR | uint16, distance 1 | decode | 1.08x | 1.28x | 0.93x |
-| bitshuffle | 2-byte items | encode | 1.00x | 0.99x | 1.91x |
-| bitshuffle | 2-byte items | decode | 1.00x | 0.99x | 1.75x |
-| packed integers | 12-bit into uint16 | decode | 1.20x | 0.82x | 2.61x |
+| delta | uint16, distance 1 | decode | 1.02x | 1.11x | 1.14x |
+| XOR | uint16, distance 1 | decode | 1.02x | 1.10x | 1.00x |
+| bitshuffle | 2-byte items | encode | 1.00x | 0.99x | 1.00x |
+| bitshuffle | 2-byte items | decode | 0.98x | 1.00x | 0.99x |
+| packed integers | 12-bit into uint16 | decode | 2.31x | 1.72x | 1.04x |
+| delta | uint16, distance 1 | encode | 1.26x | 1.06x | 1.01x |
+| XOR | uint16, distance 1 | encode | 1.25x | 1.09x | 1.00x |
+| float predictor | float32 | encode | 2.07x | 1.33x | 0.91x |
+| float predictor | float32 | decode | 2.55x | 1.90x | 1.34x |
+| packed integers | 12-bit from uint16 | encode | 1.83x | 2.25x | 1.12x |
+| quantize | float32, BitRound, 12 bits | encode | 2.06x | 3.19x | 1.82x |
 | **Image formats** | | | | | |
-| PNG | RGB uint8, level 6 | encode | 3.45x | 3.68x | 1.12x |
-| PNG | RGB uint8, level 6 | decode | 1.69x | 0.99x | 0.80x |
-| JPEG | RGB uint8, quality 90 | encode | 2.68x | 3.91x | 0.97x |
-| JPEG | RGB uint8, quality 90 | decode | 1.56x | 1.80x | 1.01x |
-| WebP | RGB uint8, lossy quality 75, method 4 | encode | 0.92x | 1.03x | 0.98x |
-| WebP | RGB uint8, lossy quality 75, method 4 | decode | 0.98x | 1.00x | 1.00x |
-| QOI | RGB uint8 | encode | 0.99x | 1.00x | 1.02x |
+| PNG | RGB uint8, level 6 | encode | 1.32x | 1.52x | 1.24x |
+| PNG | RGB uint8, level 6 | decode | 2.88x | 1.94x | 2.13x |
+| JPEG | RGB uint8, quality 90 | encode | 1.04x | 1.00x | 0.97x |
+| JPEG | RGB uint8, quality 90 | decode | 0.99x | 0.99x | 1.01x |
+| WebP | RGB uint8, lossy quality 75, method 4 | encode | 0.93x | 1.03x | 0.96x |
+| WebP | RGB uint8, lossy quality 75, method 4 | decode | 0.98x | 1.00x | 0.99x |
+| QOI | RGB uint8 | encode | 0.99x | 1.04x | 1.00x |
 | QOI | RGB uint8 | decode | 1.01x | 1.00x | 0.96x |
-| JPEG 2000 | uint16, lossless | encode | 8.05x (opencodecs threaded) | 4.66x (opencodecs threaded) | 2.73x (opencodecs threaded) |
-| JPEG 2000 | uint16, lossless | decode | 7.64x (opencodecs threaded) | 4.57x (opencodecs threaded) | 2.71x (opencodecs threaded) |
-| JPEG-LS | uint16, lossless | encode | 0.95x | 1.00x | 1.08x |
-| JPEG-LS | uint16, lossless | decode | 0.97x | 1.01x | 1.01x |
-| JPEG XL | RGB uint8, distance 1, effort 5 | encode | 5.68x (opencodecs threaded) | 2.30x (opencodecs threaded) | 3.42x (opencodecs threaded) |
-| JPEG XL | RGB uint8, distance 1, effort 5 | decode | 5.10x (opencodecs threaded) | 2.68x (opencodecs threaded) * | 3.81x (opencodecs threaded) |
-| JPEG XL | uint16, lossless, effort 3 | encode | 10x (opencodecs threaded) | 2.46x (opencodecs threaded) | 3.03x (opencodecs threaded) |
-| JPEG XL | uint16, lossless, effort 3 | decode | 6.44x (opencodecs threaded) | 4.11x (opencodecs threaded) | 3.79x (opencodecs threaded) |
-| LERC | uint16, lossless | encode | 1.29x | 1.78x | 1.07x |
-| LERC | uint16, lossless | decode | 0.92x | 0.96x | 0.95x |
-| ZFP | float32, reversible | encode | 0.72x | 0.99x | 0.70x |
-| ZFP | float32, reversible | decode | 0.95x | 1.07x | 1.03x |
-| BC1 | 2048 x 2048, decode to RGBA | decode | 4.45x (opencodecs threaded) | 1.79x (opencodecs threaded) | 2.27x (opencodecs threaded) |
-| BC7 | 2048 x 2048, decode to RGBA | decode | 11x (opencodecs threaded) | 5.47x (opencodecs threaded) | 4.09x (opencodecs threaded) |
+| JPEG 2000 | uint16, lossless | encode | 8.04x (opencodecs threaded) | 5.55x (opencodecs threaded) | 2.68x (opencodecs threaded) |
+| JPEG 2000 | uint16, lossless | decode | 7.96x (opencodecs threaded) | 5.40x (opencodecs threaded) | 2.62x (opencodecs threaded) |
+| JPEG-LS | uint16, lossless | encode | 0.96x | 1.00x | 1.03x |
+| JPEG-LS | uint16, lossless | decode | 1.00x | 0.99x | 0.97x |
+| JPEG XL | RGB uint8, distance 1, effort 5 | encode | 5.48x (opencodecs threaded) | 3.35x (opencodecs threaded) | 3.06x (opencodecs threaded) |
+| JPEG XL | RGB uint8, distance 1, effort 5 | decode | 5.17x (opencodecs threaded) | 2.85x (opencodecs threaded) | 2.76x (opencodecs threaded) |
+| JPEG XL | uint16, lossless, effort 3 | encode | 8.67x (opencodecs threaded) | 3.19x (opencodecs threaded) | 2.94x (opencodecs threaded) |
+| JPEG XL | uint16, lossless, effort 3 | decode | 6.28x (opencodecs threaded) | 4.44x (opencodecs threaded) | 3.40x (opencodecs threaded) |
+| LERC | uint16, lossless | encode | 1.36x | 1.36x | 1.18x |
+| LERC | uint16, lossless | decode | 1.00x | 1.00x | 1.06x |
+| ZFP | float32, reversible | encode | 1.00x | 1.00x | 0.70x |
+| ZFP | float32, reversible | decode | 0.98x | 1.00x | 1.08x |
+| PNG | uint16 gray, level 6 | encode | 1.83x | 1.91x | 1.91x |
+| PNG | uint16 gray, level 6 | decode | 2.06x | 1.37x | 1.21x |
+| WebP | RGB uint8, lossless | encode | 0.99x | 0.99x | 0.97x |
+| WebP | RGB uint8, lossless | decode | 1.01x | 1.00x | 1.04x |
+| HTJ2K | uint16, lossless | encode | 1.01x | 0.96x | 0.94x |
+| HTJ2K | uint16, lossless | decode | 1.04x | 0.99x | 0.94x |
+| AVIF | RGB uint8, quality 75, speed 6 | encode | 11x (opencodecs threaded) | 5.25x (opencodecs threaded) | 3.89x (opencodecs threaded) |
+| AVIF | RGB uint8, quality 75, speed 6 | decode | 0.99x (output differs) | 0.96x (opencodecs threaded) (output differs) | 0.94x (opencodecs threaded) (output differs) |
+| GIF | 2048 x 2048 palette indices | encode | 0.94x | 0.96x | 0.88x |
+| GIF | 2048 x 2048 palette indices | decode | 1.81x | 1.46x | 1.43x |
+| BMP | RGB uint8 | encode | 7.24x | 2.09x | 2.28x |
+| BMP | RGB uint8 | decode | 1.77x | 2.01x | 1.87x |
+| Radiance HDR | float32 RGB, run-length | encode | 0.96x | 1.09x | 1.08x |
+| Radiance HDR | float32 RGB, run-length | decode | 1.20x | 1.19x | 1.52x |
+| BC1 | 2048 x 2048, decode to RGBA | decode | 4.05x (opencodecs threaded) | 1.98x (opencodecs threaded) | 2.39x (opencodecs threaded) |
+| BC7 | 2048 x 2048, decode to RGBA | decode | 12x (opencodecs threaded) | 5.10x (opencodecs threaded) | 4.35x (opencodecs threaded) |
+| **Scientific** | | | | | |
+| Rice | int16 | encode | 1.00x | 0.99x | 1.08x |
+| Rice | int16 | decode | 0.90x | 1.01x | 0.90x |
+| AEC | uint16, block 16, RSI 128 | encode | 1.01x | 0.98x | 0.99x |
+| AEC | uint16, block 16, RSI 128 | decode | 0.97x | 1.15x | 1.05x |
+| pcodec | uint16, default level | encode | 1.00x | 1.00x | 1.01x |
+| pcodec | uint16, default level | decode | 1.04x | 1.00x | 0.99x |
+| SZ3 | float32, absolute error 1e-3 | encode | 0.96x | 1.00x | 1.01x |
+| SZ3 | float32, absolute error 1e-3 | decode | 1.00x | 1.04x | 0.94x |
+| SPERR | float32, point-wise error 1e-3 | encode | 0.98x | 1.01x | 0.97x |
+| SPERR | float32, point-wise error 1e-3 | decode | 1.04x | 1.00x | 0.91x |
+| ZFP | float32, fixed rate 8 | encode | 0.91x | 1.00x | 0.77x |
+| ZFP | float32, fixed rate 8 | decode | 1.05x | 1.01x | 0.97x |
+| LERC | uint16, max error 1 | encode | 1.40x | 1.33x | 1.14x |
+| LERC | uint16, max error 1 | decode | 1.00x | 1.00x | 1.03x |
+| B2ND | uint16, zstd 5, bitshuffle | encode | 1.07x | 1.06x | 1.00x |
+| B2ND | uint16, zstd 5, bitshuffle | decode | 1.59x | 1.05x | 0.93x |
+| **JPEG tools** | | | | | |
+| JPEG transcode | 2048 x 2048 RGB, sequential | encode | 1.52x (opencodecs threaded) | 1.72x (opencodecs threaded) | 1.68x (opencodecs threaded) |
+| JPEG transcode | 2048 x 2048 RGB, to progressive | encode | 2.69x (opencodecs threaded) | 2.43x (opencodecs threaded) | 1.68x (opencodecs threaded) |
+| JPEG transcode | 2048 x 2048 RGB, crop 1024 center | encode | 1.46x | 1.55x | 1.48x |
+| JPEG transcode | 64 tiles of 256 into one image | encode | 2.73x (opencodecs threaded) | 1.97x (opencodecs threaded) | 1.89x (opencodecs threaded) |
+| JPEG merge | 8 strips of 256 rows, no re-encoding | encode | 5.29x | 7.02x | 4.55x |
 
-\* Both packages use libjxl 0.12.0, but on Linux their lossy decodes of
+\* Both packages use libjxl 0.13.0, but on Linux their lossy decodes of
 the same file differ by 1 in about a third of the output values (never
 more); on macOS and Windows they are identical. Lossless decodes match
 everywhere.
 
-opencodecs is ahead where it runs its own kernels (LZW, PackBits, BC1 and
-BC7, and bitshuffle on Windows), builds PNG and deflate on libdeflate, and
-decodes JPEG 2000 and JPEG XL on several threads by default. Where both
-packages wrap the same library, some rows trail by more than 9%: blosc2
-and ZFP encode on the Mac and Windows, zstd, lzma and PNG decode on
-Windows, and brotli encode on Linux. Packed-integer decode, our own
-kernel, trails on Linux. No other row is more than 9% behind. Regenerate the table with
-`bench/bench_vs_imagecodecs.py`; the per-run medians are in
+opencodecs is ahead where it runs its own kernels (PackBits, BMP, BC1
+and BC7, GIF decode, the float predictor, quantize, and packed
+integers), builds PNG and deflate on libdeflate, decodes JPEG 2000 and
+JPEG XL and encodes AVIF on several threads by default, and transcodes
+or joins JPEG without re-encoding. Rows more than 9% behind, all in
+libraries both packages wrap: blosc2 decode on the Mac (zstd 1.6.0
+decodes about 20% slower than 1.5.7 on Arm; a fix is proposed upstream)
+and Windows; ZFP encode, brotli decode, and GIF encode on Windows;
+Rice decode on the Mac and Windows; and bz2 decode on Linux, which goes
+through Python's own `bz2` module and so whatever libbz2 Python links.
+Regenerate the table with `bench/bench_vs_imagecodecs.py`; the per-run medians are in
 `bench/results/vs_imagecodecs/`.
 
 ### CZI against czifile and aicspylibczi
