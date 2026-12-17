@@ -503,7 +503,11 @@ def table(hosts: list[tuple[str, pathlib.Path]]) -> None:
     print("| Codec | Settings | Operation | " + " | ".join(names) + " |")
     print("|---|---|---|" + "---:|" * len(names))
     notes, group = [], None
+    # One heading per group: rows added later join their group's first rows.
+    rank = {}
     for case in case_names():
+        rank.setdefault(pairs[case.split(":")[0]][0], len(rank))
+    for case in sorted(case_names(), key=lambda c: rank[pairs[c.split(":")[0]][0]]):
         name, op = case.split(":")
         g, label, settings, *_ = pairs[name]
         if g != group:

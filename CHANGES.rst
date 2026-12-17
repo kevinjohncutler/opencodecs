@@ -130,6 +130,14 @@ New:
     (Xcode 16) called SZ3's per-point quantize function out of line. A
     patch in ``patches/SZ3`` forces it inline; compression takes 25.4 ms
     instead of 31.7 ms and writes the same bytes.
+  - HTJ2K decode on Linux ran at 0.87x imagecodecs with the same OpenJPH
+    library: the loop that stores each decoded row clamped in 64 bits
+    through a runtime stride, which no compiler vectorized. It now clamps
+    in the row's own width and has a separate loop for a single
+    component; a 2048 x 2048 uint16 decode takes 16.1 ms instead of 17.7
+    ms with the GCC 14 the Linux wheels use (0.98x imagecodecs). The
+    store loop alone runs 2 to 5 times faster with Apple clang, GCC, and
+    MSVC.
 
 Readers:
 

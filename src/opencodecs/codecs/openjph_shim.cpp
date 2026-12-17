@@ -104,18 +104,26 @@ void install_warning_collector() {
 // signed sign-extended. `step` is 1 for a planar source and the
 // component count for an interleaved one. A float32 image arrives as
 // its int32 bit pattern; the NLT marker tells a decoder what it is.
+// The step == 1 loop is written out on its own: with `s[i * step]` for
+// a runtime step no compiler vectorizes it (see store_row).
+template <typename T, typename L>
+inline void load_row_to(const T* s, L* d, ojph::ui32 width, size_t step) {
+    if (step == 1) {
+        for (ojph::ui32 i = 0; i < width; ++i)
+            d[i] = static_cast<L>(s[i]);
+    } else {
+        for (ojph::ui32 i = 0; i < width; ++i)
+            d[i] = static_cast<L>(s[i * step]);
+    }
+}
+
 template <typename T>
 inline void load_row(const T* s, ojph::line_buf* line, ojph::ui32 width,
                      size_t step) {
-    if (line->flags & ojph::line_buf::LFT_64BIT) {
-        ojph::si64* d = line->i64;
-        for (ojph::ui32 i = 0; i < width; ++i)
-            d[i] = static_cast<ojph::si64>(s[i * step]);
-    } else {
-        ojph::si32* d = line->i32;
-        for (ojph::ui32 i = 0; i < width; ++i)
-            d[i] = static_cast<ojph::si32>(s[i * step]);
-    }
+    if (line->flags & ojph::line_buf::LFT_64BIT)
+        load_row_to(s, line->i64, width, step);
+    else
+        load_row_to(s, line->i32, width, step);
 }
 
 bool load_component_row(const void* src, int bytes_per_sample,
@@ -141,16 +149,34 @@ bool load_component_row(const void* src, int bytes_per_sample,
 // not overflow. A 32-bit component is copied bit for bit: an unsigned
 // 32-bit sample does not fit a signed 32-bit line, so OpenJPH hands it
 // over in two's complement and only the bit pattern is meaningful.
+//
+// The clamp runs in the line's own type L: a 32-bit line is clamped only
+// below 32 bits, where lo and hi fit it. That and a separate step == 1
+// loop let every compiler vectorize the single-component case; with the
+// clamp in 64 bits and `d[i * step]` for a runtime step, none did, and a
+// 4096 x 4096 uint16 store took 3.5 ms instead of 0.8 (Apple clang),
+// 8.1 instead of 3.9 (GCC 15) and 18 instead of 3.6 (MSVC 2022).
 template <typename T, typename L>
 inline void store_row(const L* s, T* d, ojph::ui32 width, size_t step,
                       bool clamp, ojph::si64 lo, ojph::si64 hi) {
     if (clamp) {
-        for (ojph::ui32 i = 0; i < width; ++i) {
-            ojph::si64 v = static_cast<ojph::si64>(s[i]);
-            if (v < lo) v = lo;
-            if (v > hi) v = hi;
-            d[i * step] = static_cast<T>(v);
+        const L l = static_cast<L>(lo), h = static_cast<L>(hi);
+        if (step == 1) {
+            for (ojph::ui32 i = 0; i < width; ++i) {
+                L v = s[i];
+                v = v < l ? l : v;
+                d[i] = static_cast<T>(v > h ? h : v);
+            }
+        } else {
+            for (ojph::ui32 i = 0; i < width; ++i) {
+                L v = s[i];
+                v = v < l ? l : v;
+                d[i * step] = static_cast<T>(v > h ? h : v);
+            }
         }
+    } else if (step == 1) {
+        for (ojph::ui32 i = 0; i < width; ++i)
+            d[i] = static_cast<T>(s[i]);
     } else {
         for (ojph::ui32 i = 0; i < width; ++i)
             d[i * step] = static_cast<T>(s[i]);
