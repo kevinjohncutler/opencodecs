@@ -55,7 +55,9 @@ is byte-identical to it and `fits_hdecompress.c` differs only in
 comments. `pliocomp.c` is taken verbatim from that release, which added
 the `srclen` bounds checks. `ricecomp.c` keeps the error-code return
 convention an earlier vendoring introduced, since our binding depends
-on it, with upstream's buffer-size guard applied on top.
+on it, with upstream's buffer-size guard applied on top; its decoders
+check every input byte and decode most blocks through a 64-bit bit
+buffer (see `docs/rice_bounds.md`).
 
 Re-check these against upstream periodically rather than assuming a
 vendored copy is current: both fixes above landed upstream after the

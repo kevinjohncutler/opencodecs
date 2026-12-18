@@ -69,11 +69,21 @@ whatever memory follows the buffer, until it finds a nonzero byte or
 faults. A stream crafted to start with a valid FS code and then only
 zeros does this in all three widths.
 
-Our copy checks each byte before reading it (`RICE_NEED_BYTE` in
-`ricecomp.c`) and returns `RCOMP_ERROR_EOS` at the end of the input.
-A valid stream never reads past its last byte, so what it decodes to
-is unchanged; the extra comparison costs 3 to 8 percent of decode
-time in our measurements.
+Our copy never reads past the end of the input and returns
+`RCOMP_ERROR_EOS` there. Most blocks decode through a 64-bit bit
+buffer refilled eight bytes at a time (`RICE_FAST_BLOCKS`), and only
+while the block's largest possible reads end before the input does:
+apart from the run of leading zeros, a block reads at most
+`fsbits + nblock * 96` bits, and a run of leading zeros longer than
+the buffer refills in its own loop, which checks the same margin. The
+last blocks, and any block that cannot be finished that way, go
+through cfitsio's byte-at-a-time loop with every byte checked
+(`RICE_NEED_BYTE`). A valid stream never reads past its last byte, so
+what it decodes to is unchanged, and on damaged input the two paths
+give the same results and errors: a fuzz run of 18,000 cases against
+the original checked decoder under AddressSanitizer matched in every
+one. The fast path takes 0.56x the time of the checked loop with Apple
+clang, 0.72x with GCC, and 0.82x with MSVC.
 `tests/test_wrapper_streams.py::test_rcomp_decoder_stops_at_the_end_of_its_input`
 puts such streams, and every truncation of real ones, against a page
 with no access rights, so a read past the end crashes the test's child

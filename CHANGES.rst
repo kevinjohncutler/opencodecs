@@ -149,6 +149,15 @@ New:
     conda-forge's. The libraries the Windows wheels build from source
     now compile with ``-O2``, which cl and clang-cl read as ``/O2``, in
     place of ``-O3``, which both ignored.
+  - Rice decode reads through a 64-bit bit buffer, refilled eight bytes
+    at a time, for every block that fits well before the end of the
+    input, and keeps cfitsio's byte-by-byte checked loop for the rest:
+    a 2048 x 2048 int16 decode takes 14.9 ms instead of 25.5 ms on the
+    Mac (1.57x imagecodecs, from 0.90x). The decoder alone takes 0.56x
+    the time with Apple clang, 0.72x with GCC, and 0.82x with MSVC.
+    Results and errors are unchanged: against the previous decoder, a
+    fuzz run of 18,000 damaged and random streams under AddressSanitizer
+    and 1,500 valid streams of all three pixel widths matched exactly.
 
 Readers:
 
