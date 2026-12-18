@@ -22,7 +22,7 @@
   "3rdparty/cfitsio/fits_hdecompress_api.h": "2d4fbe5b0555865e1a5378ab14d9bac86613e5d1b72fffd0a19597b182e37646",
   "3rdparty/cfitsio/fitsio2.h": "97930b8d1c2ea9909243566dd2ed80deb1e45119417e18781974805e9b934a6e",
   "3rdparty/cfitsio/pliocomp.c": "0120e71dbcbc428cbbe71eb4e79c72f7786f307ae0f63ac17e086cb64e1d4218",
-  "3rdparty/cfitsio/ricecomp.c": "07d3ab5869f5681ed2f44899ea99c09bc194e7b063a7f2e3c0aab6c33990f094",
+  "3rdparty/cfitsio/ricecomp.c": "c4b4d516467b706db332abb0ba50a106d087f7cf903591f5f1e87232c581afd1",
   "3rdparty/cfitsio/ricecomp.h": "50872fa3fe2741961709735c32449dd2169eeb3cdcc7a253ee480334f7346e93",
   "3rdparty/libspng/spng.c": "869cf68e7aa24cab820f5d5b871c42fbbce9353f1fba1a7b529b320b826a9f6d",
   "3rdparty/libspng/spng.h": "3f398e878a94c49ba8735ba1b410a904a3667ffdf6924f82d6cf5bee61a87cb6",

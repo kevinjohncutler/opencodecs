@@ -89,7 +89,9 @@ static const int nonzero_count[256] = {
 typedef unsigned char Buffer_t;
 
 typedef struct {
-    int bitbuffer;     /* bit buffer */
+    /* unsigned (an opencodecs change): the encoders shift bits off its
+       top, which is undefined for a signed int */
+    unsigned int bitbuffer; /* bit buffer */
     int bits_to_go;    /* bits to go in buffer */
     Buffer_t *start;   /* start of buffer */
     Buffer_t *current; /* current position in buffer */
@@ -132,7 +134,8 @@ rcomp_int(
     int i, j, thisblock;
     int lastpix, nextpix, pdiff;
     int v, fs, fsmask, top, fsmax, fsbits, bbits;
-    int lbitbuffer, lbits_to_go;
+    unsigned int lbitbuffer;
+    int lbits_to_go;
     unsigned int psum;
     double pixelsum, dpsum;
     unsigned int *diff;
@@ -225,9 +228,13 @@ rcomp_int(
         pixelsum = 0.0;
         for (j = 0; j < thisblock; j++) {
             nextpix = a[i + j];
-            pdiff = nextpix - lastpix;
+            /* In unsigned arithmetic (an opencodecs change): int pixels
+               differ by more than an int holds, and signed overflow and a
+               left shift of a negative value are undefined. The bits are
+               the ones the wrapping the comment above relies on gives. */
+            pdiff = (int)((unsigned int)nextpix - (unsigned int)lastpix);
             diff[j] =
-                (unsigned int)((pdiff < 0) ? ~(pdiff << 1) : (pdiff << 1));
+                (pdiff < 0) ? ~((unsigned int)pdiff << 1) : ((unsigned int)pdiff << 1);
             pixelsum += diff[j];
             lastpix = nextpix;
         }
@@ -357,7 +364,8 @@ rcomp_short(
     /* int pdiff; */
     short pdiff;
     int v, fs, fsmask, top, fsmax, fsbits, bbits;
-    int lbitbuffer, lbits_to_go;
+    unsigned int lbitbuffer;
+    int lbits_to_go;
     /* unsigned int psum; */
     unsigned short psum;
     double pixelsum, dpsum;
@@ -453,7 +461,7 @@ rcomp_short(
             nextpix = a[i + j];
             pdiff = (short)(nextpix - lastpix);
             diff[j] =
-                (unsigned int)((pdiff < 0) ? ~(pdiff << 1) : (pdiff << 1));
+                (pdiff < 0) ? ~((unsigned int)pdiff << 1) : ((unsigned int)pdiff << 1);
             pixelsum += diff[j];
             lastpix = nextpix;
         }
@@ -584,7 +592,8 @@ rcomp_byte(
     /* int pdiff; */
     signed char pdiff;
     int v, fs, fsmask, top, fsmax, fsbits, bbits;
-    int lbitbuffer, lbits_to_go;
+    unsigned int lbitbuffer;
+    int lbits_to_go;
     /* unsigned int psum; */
     unsigned char psum;
     double pixelsum, dpsum;
@@ -679,7 +688,7 @@ rcomp_byte(
             nextpix = a[i + j];
             pdiff = (char)(nextpix - lastpix);
             diff[j] =
-                (unsigned int)((pdiff < 0) ? ~(pdiff << 1) : (pdiff << 1));
+                (pdiff < 0) ? ~((unsigned int)pdiff << 1) : ((unsigned int)pdiff << 1);
             pixelsum += diff[j];
             lastpix = nextpix;
         }
@@ -813,7 +822,7 @@ static int
 output_nbits(Buffer *buffer, int bits, int n)
 {
     /* local copies */
-    int lbitbuffer;
+    unsigned int lbitbuffer;
     int lbits_to_go;
     /* AND mask for the right-most n bits */
     static unsigned int mask[33] = {
@@ -961,7 +970,9 @@ static inline int rice_clz64(uint64_t x)
             /* high-entropy case, directly coded pixel values */ \
             for (; i < imax; i++) { \
                 k = bbits - nbits; \
-                diff = b << k; \
+                /* k is 32 only when nbits, and so b, is 0: no shift by \
+                   the full width, which is undefined */ \
+                diff = k < 32 ? b << k : 0; \
                 for (k -= 8; k >= 0; k -= 8) { \
                     RICE_NEED_BYTE(); \
                     b = *c++; \
@@ -1005,7 +1016,7 @@ static inline int rice_clz64(uint64_t x)
                     b = (b << 8) | (*c++); \
                     nbits += 8; \
                 } \
-                diff = (nzero << fs) | (b >> nbits); \
+                diff = ((unsigned int)nzero << fs) | (b >> nbits); \
                 b &= (1 << nbits) - 1; \
                 /* undo mapping and differencing */ \
                 if ((diff & 1) == 0) { \
