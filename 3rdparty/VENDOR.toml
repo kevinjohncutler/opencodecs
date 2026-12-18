@@ -195,6 +195,47 @@ upstream cfitsio's file but a third project's, and this repository is \
 meant to carry none of it."""
 
 [[component]]
+name = "bzip2"
+repo = "libarchive/bzip2"
+ref = "bzip2-1.0.8"
+license = "bzip2 license (BSD-style)"
+note = """bzip2 1.0.8, the current release, for the native .bz2 decoder \
+(codecs._bzip2). Upstream lives at sourceware.org; the repo here is the \
+GitHub mirror, whose bzip2-1.0.8 tag matches the release tarball \
+(sha256 ab5a0317...4a2269) file for file. Unmodified: built with \
+BZ_NO_STDIO, so bz_internal_error is ours (oc_bzip2.c)."""
+  [[component.file]]
+  local = "3rdparty/bzip2/blocksort.c"
+  upstream = "blocksort.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/bzlib.c"
+  upstream = "bzlib.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/bzlib.h"
+  upstream = "bzlib.h"
+  [[component.file]]
+  local = "3rdparty/bzip2/bzlib_private.h"
+  upstream = "bzlib_private.h"
+  [[component.file]]
+  local = "3rdparty/bzip2/compress.c"
+  upstream = "compress.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/crctable.c"
+  upstream = "crctable.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/decompress.c"
+  upstream = "decompress.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/huffman.c"
+  upstream = "huffman.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/randtable.c"
+  upstream = "randtable.c"
+  [[component.file]]
+  local = "3rdparty/bzip2/LICENSE"
+  upstream = "LICENSE"
+
+[[component]]
 name = "libspng"
 repo = "randy408/libspng"
 ref = "v0.7.4"

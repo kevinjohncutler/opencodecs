@@ -158,6 +158,16 @@ New:
     Results and errors are unchanged: against the previous decoder, a
     fuzz run of 18,000 damaged and random streams under AddressSanitizer
     and 1,500 valid streams of all three pixel widths matched exactly.
+  - The bz2 codec decodes one complete .bz2 stream through
+    ``codecs._bzip2``: bzip2 1.0.8, vendored in ``3rdparty/bzip2``,
+    compiled into the extension at ``-O3``. Python's bz2 module links the
+    interpreter's libbz2, on Linux the distribution's, where decode ran
+    at 0.86x imagecodecs; it is now 0.97x. Part of that is a flag:
+    Python's sysconfig compiles every extension with
+    ``-fno-strict-overflow``, which cost bzip2's decode loops 6%, so this
+    one extension builds with ``-fstrict-overflow``. Results and errors
+    are those of Python's bz2, which still handles several streams, data
+    after the stream, and encoding.
 
 Readers:
 

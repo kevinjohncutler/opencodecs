@@ -35,6 +35,7 @@ MUST_SHIP_ALL_PLATFORMS = {
     "_jpegxr",
     "_aec",
     "_xz",
+    "_bzip2",
     "_lerc",
     "_zfp",
     "_bitshuffle",

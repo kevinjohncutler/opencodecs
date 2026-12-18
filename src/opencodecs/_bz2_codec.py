@@ -1,4 +1,4 @@
-"""Bz2Codec — bzip2 via Python's stdlib bz2 module.
+"""Bz2Codec: bzip2, with native decode and Python's bz2 module for the rest.
 
 bzip2 is an older block-sorting compressor (Burrows-Wheeler + RLE +
 Huffman). It typically achieves a slightly higher ratio than gzip but
@@ -8,6 +8,13 @@ writes.
 
 The stdlib ``bz2`` module wraps libbz2 and releases the GIL during the
 compression call.
+
+Decode of one complete stream goes through ``codecs._bzip2`` when it is
+built: bzip2 1.0.8 compiled into the wheel at -O3. Python's bz2 links the
+interpreter's libbz2, which on Linux is the distribution's: Ubuntu's
+decoded at 0.86x imagecodecs' speed. Everything else (several streams,
+data after the stream, errors) and all encoding use Python's bz2, as
+before.
 """
 
 from __future__ import annotations
@@ -62,7 +69,28 @@ class Bz2Codec(Codec):
         return _write_dest(out, dest)
 
     def decode(self, src: Any, **opts) -> bytes:
-        return bz2.decompress(_read_src(src))
+        data = _read_src(src)
+        native = _native_bzip2()
+        if native is not None:
+            out = native.decode_bz2(data)
+            if out is not None:
+                return out
+        return bz2.decompress(data)
+
+
+def _native_bzip2():
+    """The native .bz2 decoder module, or None where it was not built."""
+    global _NATIVE
+    if _NATIVE is False:
+        try:
+            from .codecs import _bzip2
+        except ImportError:
+            _bzip2 = None
+        _NATIVE = _bzip2
+    return _NATIVE
+
+
+_NATIVE = False
 
 
 __all__ = ["Bz2Codec"]

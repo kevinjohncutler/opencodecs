@@ -87,6 +87,7 @@ _EXTENSIONS = (
     "_b2nd",
     "_aec",
     "_xz",
+    "_bzip2",
     "_lerc",
     "_zfp",
     "_sz3",

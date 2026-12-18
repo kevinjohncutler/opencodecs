@@ -48,6 +48,7 @@ alongside the source.
 | oc_eer | `3rdparty/oc_eer/` | opencodecs authors | MIT (`LICENSE`) |
 | bcdec | `3rdparty/bcdec/` | Sergii Kudlai | MIT or public domain, dual (`LICENSE`) |
 | bitshuffle | `3rdparty/bitshuffle/` | Kiyoshi Masui | MIT (`LICENSE`) |
+| bzip2 | `3rdparty/bzip2/` | Julian Seward | bzip2 license, BSD-style (`LICENSE`) |
 | cfitsio (rice, hcompress, plio) | `3rdparty/cfitsio/` | NASA / HEASARC | Permissive NASA notice (`License.txt`) |
 
 The `cfitsio` files track upstream **cfitsio-4.7.0**. `fits_hcompress.c`
@@ -57,7 +58,8 @@ the `srclen` bounds checks. `ricecomp.c` keeps the error-code return
 convention an earlier vendoring introduced, since our binding depends
 on it, with upstream's buffer-size guard applied on top; its decoders
 check every input byte and decode most blocks through a 64-bit bit
-buffer (see `docs/rice_bounds.md`).
+buffer (see `docs/rice_bounds.md`). `bzip2` is release 1.0.8,
+unmodified.
 
 Re-check these against upstream periodically rather than assuming a
 vendored copy is current: both fixes above landed upstream after the

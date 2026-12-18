@@ -1724,6 +1724,22 @@ extensions = [
         libraries=[_lib_name("lzma", "liblzma")],
         language="c",
     ),
+    # Native .bz2 decode for the bz2 codec: bzip2 1.0.8 compiled in from
+    # 3rdparty/bzip2, with BZ_NO_STDIO (no file API, and no exit() on an
+    # internal error). Python's bz2 module links the interpreter's libbz2.
+    Extension(
+        name="opencodecs.codecs._bzip2",
+        sources=[
+            "src/opencodecs/codecs/_bzip2.pyx",
+            "src/opencodecs/codecs/oc_bzip2.c",
+            *(f"3rdparty/bzip2/{name}.c" for name in (
+                "blocksort", "huffman", "crctable", "randtable",
+                "compress", "decompress", "bzlib")),
+        ],
+        include_dirs=[str(PKG_CODECS), str(HERE / "3rdparty" / "bzip2")],
+        define_macros=[("BZ_NO_STDIO", None)],
+        language="c",
+    ),
     # AEC (CCSDS 121.0-B-2 adaptive entropy coding): system libaec.
     Extension(
         name="opencodecs.codecs._aec",
@@ -1933,6 +1949,18 @@ if _cache_rpath_args:
 #: Windows takes -O3, clang-cl takes /O2).
 _O3 = {"unix": ["-O3"], "msvc": ["/O2"]}
 _EXTRA_OPTIMIZATION = {
+    # bzip2: Ubuntu's -O2 build decoded 11% slower than the same source at
+    # -O3, and the -fno-strict-overflow that Python's sysconfig puts on
+    # every extension cost its decode loops another 6% (GCC 15: 343.8 ms
+    # with it, 323.1 ms without); bzip2's own Makefile and distributions
+    # build it without, and neither it nor oc_bzip2.c relies on signed
+    # overflow wrapping. Hidden visibility keeps its BZ2_* symbols to this
+    # extension, so they cannot interpose with the libbz2 Python's own bz2
+    # module loads.
+    "opencodecs.codecs._bzip2": {
+        "unix": ["-O3", "-fstrict-overflow", "-fvisibility=hidden"],
+        "msvc": ["/O2"],
+    },
     # Byte-plane shuffles are strided byte loops that only pay when the
     # compiler vectorizes them. conda's default CFLAGS build at -O2,
     # where gcc's cheap-cost vectorizer leaves them scalar: measured on
