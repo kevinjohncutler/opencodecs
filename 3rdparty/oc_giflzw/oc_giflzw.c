@@ -227,3 +227,169 @@ int oc_giflzw_decode_blocks(
     if (heap_buf) free(heap_buf);
     return rc;
 }
+
+
+/* ------------------------------------------------------------------ *
+ * Encoder
+ *
+ * The dictionary is the one oc_tifflzw.c's encoder uses (see its notes):
+ * an open-addressed table of 8192 slots keyed on the 20-bit (prefix,
+ * byte) pair, each slot tagged with the epoch it was written in, so a
+ * clear is an increment. Only the GIF rules differ, and they follow
+ * giflib's EGifCompressLine and EGifCompressOutput exactly, since that
+ * is what makes the bytes match:
+ *
+ * - codes are packed least significant bit first, into sub-blocks of up
+ *   to 255 bytes;
+ * - after each code is written, the width grows when the next free code
+ *   has reached 1 << width (so the code written then is still the old
+ *   width);
+ * - a miss when the next free code is 4095 writes a clear code instead
+ *   of adding an entry, and starts over at the first free code.
+ *
+ * giflib finds codes with a chained hash table of its own and spends
+ * most of its time there: on a 2048 x 2048 image this encodes in about
+ * half the time.
+ * ------------------------------------------------------------------ */
+
+#define OC_GIF_LZ_MAX_CODE  4095   /* giflib's LZ_MAX_CODE */
+#define OC_GIF_HSIZE        8192
+#define OC_GIF_HMASK        (OC_GIF_HSIZE - 1)
+#define OC_GIF_KEY_BITS     20
+#define OC_GIF_EPOCH_MAX    (1u << (32 - OC_GIF_KEY_BITS))
+
+size_t oc_giflzw_encode_bound(size_t input_len)
+{
+    /* At most one 12-bit code per index, a clear code every 3837 codes,
+       one length byte per 255 data bytes, the code size byte, the clear,
+       end and last codes, and the terminating block. */
+    size_t data = input_len + (input_len >> 1) + (input_len >> 9) + 16;
+    return data + data / 255 + 16;
+}
+
+ptrdiff_t oc_giflzw_encode(
+    int min_code_size,
+    const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t output_len)
+{
+    if (min_code_size < 2 || min_code_size > 8 || input == NULL ||
+            input_len == 0 || output == NULL || output_len < 2) {
+        return -1;
+    }
+    uint32_t *tags = (uint32_t *)calloc((size_t)OC_GIF_HSIZE, sizeof(uint32_t));
+    uint16_t *codes = (uint16_t *)malloc((size_t)OC_GIF_HSIZE * sizeof(uint16_t));
+    if (tags == NULL || codes == NULL) {
+        free(tags);
+        free(codes);
+        return -1;
+    }
+    uint32_t epoch = 1;   /* slots start at 0, so every slot reads stale */
+
+    const uint32_t clear = 1u << min_code_size;
+    const uint32_t eoi = clear + 1;
+    uint32_t running = clear + 2;        /* next free code */
+    int width = min_code_size + 1;
+    uint32_t max_code1 = 1u << width;
+
+    uint8_t *op = output;
+    uint8_t *const oend = output + output_len;
+    uint8_t *blk;                        /* the current block's length byte */
+    unsigned int blk_len = 0;
+    uint32_t acc = 0;                    /* LSB-first bit accumulator */
+    int nacc = 0;
+
+    *op++ = (uint8_t)min_code_size;
+    blk = op++;
+
+    #define OC_GIF_BYTE(v)                                          \
+        do {                                                        \
+            if (blk_len == 255) {                                   \
+                *blk = 255;                                         \
+                if (op >= oend) goto full;                          \
+                blk = op++;                                         \
+                blk_len = 0;                                        \
+            }                                                       \
+            if (op >= oend) goto full;                              \
+            *op++ = (uint8_t)(v);                                   \
+            blk_len++;                                              \
+        } while (0)
+
+    #define OC_GIF_PUT(code)                                        \
+        do {                                                        \
+            acc |= (uint32_t)(code) << nacc;                        \
+            nacc += width;                                          \
+            while (nacc >= 8) {                                     \
+                OC_GIF_BYTE(acc & 0xff);                            \
+                acc >>= 8;                                          \
+                nacc -= 8;                                          \
+            }                                                       \
+            if (running >= max_code1) {                             \
+                width++;                                            \
+                max_code1 <<= 1;                                    \
+            }                                                       \
+        } while (0)
+
+    OC_GIF_PUT(clear);
+    {
+        uint32_t prefix = input[0];
+        const uint8_t *ip = input + 1;
+        const uint8_t *const iend = input + input_len;
+        for (; ip < iend; ip++) {
+            const uint32_t key = (prefix << 8) | *ip;
+            const uint32_t tag = (epoch << OC_GIF_KEY_BITS) | key;
+            uint32_t slot = (key * 2654435761u) >> 19;
+            uint32_t probe = tags[slot];
+            while (probe != tag && (probe >> OC_GIF_KEY_BITS) == epoch) {
+                slot = (slot + 1) & OC_GIF_HMASK;
+                probe = tags[slot];
+            }
+            if (probe == tag) {
+                prefix = codes[slot];
+                continue;
+            }
+            OC_GIF_PUT(prefix);
+            if (running >= OC_GIF_LZ_MAX_CODE) {
+                OC_GIF_PUT(clear);
+                if (++epoch == OC_GIF_EPOCH_MAX) {   /* wrapped: real reset */
+                    memset(tags, 0, (size_t)OC_GIF_HSIZE * sizeof(uint32_t));
+                    epoch = 1;
+                }
+                running = clear + 2;
+                width = min_code_size + 1;
+                max_code1 = 1u << width;
+            } else {
+                tags[slot] = tag;
+                codes[slot] = (uint16_t)running;
+                running++;
+            }
+            prefix = *ip;
+        }
+        OC_GIF_PUT(prefix);
+    }
+    OC_GIF_PUT(eoi);
+    while (nacc > 0) {               /* the last, partial byte */
+        OC_GIF_BYTE(acc & 0xff);
+        acc >>= 8;
+        nacc -= 8;
+    }
+    #undef OC_GIF_PUT
+    #undef OC_GIF_BYTE
+
+    /* Close the last block (giflib writes no empty one before the end),
+       then the zero-length block that ends the image data. */
+    if (blk_len == 0) {
+        op = blk;
+    } else {
+        *blk = (uint8_t)blk_len;
+    }
+    if (op >= oend) goto full;
+    *op++ = 0;
+    free(tags);
+    free(codes);
+    return (ptrdiff_t)(op - output);
+full:
+    free(tags);
+    free(codes);
+    return -2;
+}
+

@@ -22,7 +22,7 @@ specification and lives in :class:`GifReader`, which every decode path
 shares, palette indices included.
 """
 
-from cpython.bytes cimport PyBytes_FromStringAndSize
+from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AS_STRING
 from libc.stdlib cimport free, malloc, realloc
 from libc.string cimport memcpy
 from libc.stdint cimport uint8_t
@@ -45,7 +45,7 @@ from giflib cimport (
     EGifOpen, EGifCloseFile, EGifSetGifVersion,
     EGifPutScreenDesc, EGifPutImageDesc, EGifPutLine,
     GifMakeMapObject, GifFreeMapObject,
-    oc_giflzw_decode,
+    oc_giflzw_decode, oc_giflzw_encode_bound, oc_giflzw_encode,
 )
 
 cnp.import_array()
@@ -365,7 +365,100 @@ def encode(data, *, colormap=None) -> bytes:
     Returns
     -------
     bytes
-        Single-frame GIF89a bytestream.
+        A single-frame GIF, byte for byte what libgif writes for it
+        (``_encode_with_giflib``): the header, screen and image
+        descriptors here, and the LZW data from ``oc_giflzw_encode``,
+        which follows libgif's encoder exactly and takes about half its
+        time. An empty image goes through libgif.
+    """
+    cdef:
+        cnp.ndarray arr, cmap_arr
+        Py_ssize_t n, head, cap
+        ptrdiff_t lzw
+        bytes out
+        uint8_t* p
+        const uint8_t* src
+        Py_ssize_t height, width
+
+    arr, cmap_arr = _encode_args(data, colormap)
+    height = arr.shape[0]
+    width = arr.shape[1]
+    n = height * width
+    if n == 0:
+        return _encode_with_giflib(arr, colormap=cmap_arr)
+    # "GIF87a", the 7-byte screen descriptor, the 768-byte global color
+    # table and the 10-byte image descriptor; a trailer byte at the end.
+    head = 6 + 7 + 768 + 10
+    cap = head + <Py_ssize_t> oc_giflzw_encode_bound(<size_t> n) + 1
+    out = PyBytes_FromStringAndSize(NULL, cap)
+    p = <uint8_t*> PyBytes_AS_STRING(out)
+    memcpy(p, b"GIF87a", 6)
+    # Logical screen: size, a 256-entry global table with 8-bit color
+    # resolution (0xF7, as libgif packs ColorRes=256), background 0, no
+    # aspect ratio.
+    p[6] = width & 0xFF
+    p[7] = width >> 8
+    p[8] = height & 0xFF
+    p[9] = height >> 8
+    p[10] = 0xF7
+    p[11] = 0
+    p[12] = 0
+    memcpy(p + 13, cnp.PyArray_DATA(cmap_arr), 768)
+    # Image descriptor at (0, 0), full size, no local table, not interlaced.
+    p[781] = 0x2C
+    p[782] = 0
+    p[783] = 0
+    p[784] = 0
+    p[785] = 0
+    p[786] = width & 0xFF
+    p[787] = width >> 8
+    p[788] = height & 0xFF
+    p[789] = height >> 8
+    p[790] = 0
+    src = <const uint8_t*> cnp.PyArray_DATA(arr)
+    with nogil:
+        lzw = oc_giflzw_encode(8, src, <size_t> n, p + head, <size_t> (cap - head - 1))
+    if lzw < 0:
+        raise GifError(f"GIF LZW encode failed ({lzw})")
+    p[head + lzw] = 0x3B
+    return out[:head + lzw + 1]
+
+
+cdef tuple _encode_args(data, colormap):
+    """The index array and the (256, 3) color table encode writes, checked."""
+    cdef cnp.ndarray arr, cmap_arr
+    if not isinstance(data, np.ndarray):
+        arr = np.ascontiguousarray(data, dtype=np.uint8)
+    else:
+        if data.dtype != np.uint8:
+            raise GifError(f"GIF encode requires uint8, got {data.dtype!r}")
+        arr = np.ascontiguousarray(data)
+    if arr.ndim != 2:
+        raise GifError(
+            f"GIF encode requires a 2D palette-index array; "
+            f"got ndim={arr.ndim} (RGB → quantize first via "
+            f"PIL.Image.quantize or numpy if you need colors)"
+        )
+    if arr.shape[0] >= 65536 or arr.shape[1] >= 65536:
+        raise GifError("GIF format limits dimensions to <65536 px per side")
+    if colormap is None:
+        # Grayscale palette: (i, i, i) for i in 0..255.
+        cmap_arr = np.repeat(np.arange(256, dtype=np.uint8), 3).reshape(256, 3)
+    else:
+        cmap_arr = np.ascontiguousarray(colormap, dtype=np.uint8)
+        if cmap_arr.ndim != 2 or cmap_arr.shape[0] != 256 or cmap_arr.shape[1] != 3:
+            raise GifError(
+                f"colormap must be (256, 3) uint8, got shape "
+                f"({tuple(int(s) for s in (<object> cmap_arr).shape)})"
+            )
+    return arr, cmap_arr
+
+
+def _encode_with_giflib(data, *, colormap=None) -> bytes:
+    """Encode a 2D uint8 palette-index array as a GIF with libgif.
+
+    What ``encode`` matches byte for byte, and what it uses for an empty
+    image. Arguments and result as for ``encode``.
     """
     cdef:
         cnp.ndarray arr
@@ -383,35 +476,7 @@ def encode(data, *, colormap=None) -> bytes:
         uint8_t* base
         bytes out
 
-    if not isinstance(data, np.ndarray):
-        arr = np.ascontiguousarray(data, dtype=np.uint8)
-    else:
-        if data.dtype != np.uint8:
-            raise GifError(f"GIF encode requires uint8, got {data.dtype!r}")
-        arr = np.ascontiguousarray(data)
-    if arr.ndim != 2:
-        raise GifError(
-            f"GIF encode requires a 2D palette-index array; "
-            f"got ndim={arr.ndim} (RGB → quantize first via "
-            f"PIL.Image.quantize or numpy if you need colors)"
-        )
-    if arr.shape[0] >= 65536 or arr.shape[1] >= 65536:
-        raise GifError("GIF format limits dimensions to <65536 px per side")
-
-    if colormap is None:
-        # Grayscale palette: (i, i, i) for i in 0..255.
-        cmap_arr = np.empty((256, 3), dtype=np.uint8)
-        for i in range(256):
-            cmap_arr[i, 0] = i
-            cmap_arr[i, 1] = i
-            cmap_arr[i, 2] = i
-    else:
-        cmap_arr = np.ascontiguousarray(colormap, dtype=np.uint8)
-        if cmap_arr.ndim != 2 or cmap_arr.shape[0] != 256 or cmap_arr.shape[1] != 3:
-            raise GifError(
-                f"colormap must be (256, 3) uint8, got shape "
-                f"({tuple(int(s) for s in (<object> cmap_arr).shape)})"
-            )
+    arr, cmap_arr = _encode_args(data, colormap)
 
     height = <GifWord> arr.shape[0]
     width = <GifWord> arr.shape[1]

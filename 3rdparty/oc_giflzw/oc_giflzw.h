@@ -64,6 +64,24 @@ int oc_giflzw_decode(
     const uint8_t *input, size_t input_len,
     uint8_t *output, size_t output_len);
 
+/* Encode palette indices as a GIF image's LZW data: the minimum code size
+ * byte, the codes in sub-blocks of at most 255 bytes, and the zero-length
+ * block that ends them. The codes and their widths are exactly giflib's
+ * (EGifCompressLine), so the bytes match giflib's encoder.
+ *
+ *  min_code_size: 2 to 8; every index must be below 1 << min_code_size.
+ *  input / input_len: the indices, at least one.
+ *  output: a buffer of at least oc_giflzw_encode_bound(input_len) bytes.
+ *
+ * Returns the bytes written, or -1 for an invalid argument and -2 when
+ * the output is too small. */
+size_t oc_giflzw_encode_bound(size_t input_len);
+
+ptrdiff_t oc_giflzw_encode(
+    int min_code_size,
+    const uint8_t *input, size_t input_len,
+    uint8_t *output, size_t output_len);
+
 #ifdef __cplusplus
 }
 #endif

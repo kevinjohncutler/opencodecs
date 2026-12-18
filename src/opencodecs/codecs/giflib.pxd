@@ -106,6 +106,12 @@ cdef extern from "oc_giflzw.h" nogil:
         const uint8_t* input, size_t input_len,
         uint8_t* output, size_t output_len,
     )
+    size_t oc_giflzw_encode_bound(size_t input_len)
+    ptrdiff_t oc_giflzw_encode(
+        int min_code_size,
+        const uint8_t* input, size_t input_len,
+        uint8_t* output, size_t output_len,
+    )
 
     GifFileType* EGifOpen(void* userPtr, OutputFunc writeFunc, int* Error)
     int EGifCloseFile(GifFileType* GifFile, int* ErrorCode)

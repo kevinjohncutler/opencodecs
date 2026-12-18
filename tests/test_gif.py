@@ -38,6 +38,26 @@ def test_gif_palette_roundtrip_byte_equal():
     np.testing.assert_array_equal(back, arr)
 
 
+def _gif_inputs():
+    rng = np.random.default_rng(11)
+    yield np.zeros((1, 1), np.uint8)
+    yield np.full((1, 4096), 7, np.uint8)                  # long runs
+    yield (np.arange(3000) % 3).astype(np.uint8).reshape(3, 1000)
+    yield rng.integers(0, 4, (257, 255), dtype=np.uint8)
+    yield np.cumsum(rng.integers(-1, 2, (200, 300)), axis=1).astype(np.uint8)
+    yield rng.integers(0, 256, (700, 700), dtype=np.uint8)  # clear codes
+
+
+@pytest.mark.parametrize("arr", list(_gif_inputs()), ids=lambda a: f"{a.shape}")
+def test_gif_encode_matches_libgif_byte_for_byte(arr):
+    """Our LZW encoder writes exactly the bytes libgif's does."""
+    cmap = np.random.default_rng(3).integers(0, 256, (256, 3), dtype=np.uint8)
+    for colormap in (None, cmap):
+        assert bytes(mod.encode(arr, colormap=colormap)) == bytes(
+            mod._encode_with_giflib(arr, colormap=colormap))
+    np.testing.assert_array_equal(mod.decode(mod.encode(arr), asrgb=False), arr)
+
+
 def test_gif_default_grayscale_palette():
     """Default colormap is grayscale: RGB output has R==G==B == index."""
     arr = np.tile(np.arange(256, dtype=np.uint8), (32, 1))

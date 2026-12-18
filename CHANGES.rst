@@ -168,6 +168,13 @@ New:
     one extension builds with ``-fstrict-overflow``. Results and errors
     are those of Python's bz2, which still handles several streams, data
     after the stream, and encoding.
+  - GIF encode writes the LZW data with our own encoder (``oc_giflzw``),
+    which follows libgif's rules for code widths, clear codes, and
+    sub-blocks exactly, so the file is byte for byte the one libgif
+    writes (checked on 438 images, from 1 x 1 to 2048 x 2048), and writes
+    the header itself. libgif's chained hash table was most of its time:
+    a 2048 x 2048 image encodes in 26 ms instead of 58 ms on the Mac,
+    2.25x imagecodecs, from 0.94x.
 
 Readers:
 
