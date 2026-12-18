@@ -241,6 +241,12 @@ fi
 
 # Common compile flags — portable by default; opt-in via MARCH=native.
 COMMON_CFLAGS="-O3 -DNDEBUG"
+case "$(uname -s)" in
+    # cl and clang-cl read -O2 as /O2 and ignore -O3 (clang-cl warns, and
+    # zlib-ng, which c-blosc2 fetches, makes that warning an error). The
+    # dash spelling, because MSYS bash rewrites /O2 into a path.
+    MINGW*|MSYS*|CYGWIN*) COMMON_CFLAGS="-O2 -DNDEBUG" ;;
+esac
 [ -n "$MARCH" ] && COMMON_CFLAGS="$COMMON_CFLAGS -march=$MARCH -mtune=$MARCH"
 export CFLAGS="$COMMON_CFLAGS ${CFLAGS:-}"
 export CXXFLAGS="$COMMON_CFLAGS ${CXXFLAGS:-}"
@@ -445,6 +451,21 @@ build_zstd() {
     # the LTO link of the shared library fails on Linux (macOS code is
     # position-independent anyway).
     local cflags="-O3 -DNDEBUG -fPIC -fomit-frame-pointer -flto $APPLE_SILICON_CFLAGS"
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            # No make on the Windows runner: zstd's CMake build, with
+            # clang-cl. Measured against imagecodecs on a 4-core Windows
+            # laptop, 32 MB level-3 decode ran at 0.96x with conda-forge's
+            # build, 0.95x with MSVC from this source, and 1.15x with
+            # clang-cl (zstd 1.5.7 the same: 1.00x and 1.17x).
+            windows_clang_cl
+            cmake_build "$src/build/cmake" ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"} \
+                -DZSTD_BUILD_SHARED=ON -DZSTD_BUILD_STATIC=OFF \
+                -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF
+            mark_built zstd "$v"
+            return
+            ;;
+    esac
     ( cd "$src/lib" && make clean >/dev/null 2>&1 || true \
         && make -j"$JOBS" CFLAGS="$cflags" libzstd \
         && make PREFIX="$zstd_prefix" install )
@@ -525,6 +546,18 @@ build_brotli() {
     local brotli_prefix
     brotli_prefix="$(own_prefix brotli)"
     local cflags="-O3 -DNDEBUG $APPLE_SILICON_CFLAGS"
+    # Windows builds brotli with clang-cl: measured against imagecodecs on
+    # a 4-core Windows laptop, level-4 decode of 32 MB ran at 0.85x with
+    # conda-forge's build, 0.86x with MSVC from this source, and 1.06x
+    # with clang-cl; encode 0.97x, 0.98x, and 1.06x. The flags below
+    # replace CMake's Release ones, and cl and clang-cl ignore -O3, which
+    # would leave the library unoptimized: there, the Release flags in
+    # the dash spelling (see COMMON_CFLAGS). CLANG_CL_ARGS comes last so
+    # its LTO=OFF wins.
+    windows_clang_cl
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) cflags="-O2 -Ob2 -DNDEBUG" ;;
+    esac
     local build="$src/_build"
     rm -rf "$build"
     mkdir -p "$build"
@@ -535,6 +568,7 @@ build_brotli() {
         -DBUILD_SHARED_LIBS=ON \
         -DBROTLI_DISABLE_TESTS=ON \
         -DCMAKE_INSTALL_PREFIX="$brotli_prefix" \
+        ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"} \
         "$src" \
       && "${BUILD_TOOL[@]}" && "${INSTALL_TOOL[@]}" )
     mark_built brotli "$v" "$brotli_prefix"
@@ -688,8 +722,16 @@ build_c_blosc2() {
     # -fPIC". Even when system zstd is PIC, the bundled zstd is what
     # imagecodecs's wheel ships against and what we match for wire-format
     # parity, so there's no upside to preferring external here.
+    # Windows builds it with clang-cl: measured against imagecodecs on a
+    # 4-core Windows laptop, zstd level-5 shuffled decode ran at 0.85x
+    # with conda-forge's build (on conda-forge's zstd), 0.92x with MSVC
+    # from this source, and 0.95x with clang-cl; encode 0.96x, 0.98x, and
+    # 1.01x; B2ND encode 0.97x, 0.99x, and 1.11x.
+    windows_clang_cl
     cmake_build "$src" -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DBUILD_FUZZERS=OFF \
-        -DBUILD_EXAMPLES=OFF -DPREFER_EXTERNAL_ZSTD=OFF -DPREFER_EXTERNAL_LZ4=OFF
+        -DBUILD_EXAMPLES=OFF -DPREFER_EXTERNAL_ZSTD=OFF -DPREFER_EXTERNAL_LZ4=OFF \
+        -DCMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP=ON \
+        ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"}
     mark_built c-blosc2 "$v"
 }
 
@@ -867,6 +909,32 @@ build_libheif() {
 
 # ---- libaec (CCSDS adaptive entropy coding) ----------------------------
 # ---- xz (liblzma), for the native lzma decoder --------------------------
+# On Windows, where the other libraries build with MSVC, a few build with
+# clang-cl because MSVC's code is much slower for them (see build_xz,
+# build_zfp, build_brotli, build_zstd, and build_c_blosc2). GitHub's Windows runners ship LLVM. This sets CLANG_CL_ARGS
+# to the CMake arguments that select clang-cl, or leaves it empty off
+# Windows or without LLVM. Without LTO: clang-cl objects with LTO need
+# LLVM's lld-link, and CMake would link them with MSVC's link.exe.
+windows_clang_cl() {
+    CLANG_CL_ARGS=()
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*)
+            # With .exe, as a Windows path: CMake rejects the bare
+            # /c/.../clang-cl that bash's command -v gives.
+            local clangcl
+            clangcl="$(command -v clang-cl.exe || true)"
+            if [ -z "$clangcl" ] && [ -x "/c/Program Files/LLVM/bin/clang-cl.exe" ]; then
+                clangcl="/c/Program Files/LLVM/bin/clang-cl.exe"
+            fi
+            if [ -n "$clangcl" ]; then
+                clangcl="$(cygpath -m "$clangcl")"
+                CLANG_CL_ARGS=(-DCMAKE_C_COMPILER="$clangcl" -DCMAKE_CXX_COMPILER="$clangcl"
+                               -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF)
+            fi
+            ;;
+    esac
+}
+
 # Python's lzma module links whatever liblzma the interpreter was built
 # with: xz 5.2.5 in the python.org Windows build, where decode ran at 0.82x
 # imagecodecs' speed (which links 5.8.4), and 5.2 in AlmaLinux 8. Only the
@@ -881,28 +949,9 @@ build_xz() {
     src=$(fetch_tar xz "$v" "https://github.com/tukaani-project/xz/releases/download/v$v/xz-$v.tar.gz")
     # xz's x86-64 range decoder is GNU inline assembly, compiled only by
     # GCC and Clang; MSVC gets the C fallback. Measured on Windows against
-    # imagecodecs: 0.94x with an MSVC build, 1.4x with a clang-cl build. So
-    # on Windows, where the other libraries build with MSVC, xz builds with
-    # clang-cl when there is one (GitHub's Windows runners ship LLVM).
-    # Without LTO: clang-cl objects with LTO need LLVM's lld-link, and
-    # CMake would link them with MSVC's link.exe.
-    local cc=()
-    case "$(uname -s)" in
-        MINGW*|MSYS*|CYGWIN*)
-            # With .exe, as a Windows path: CMake rejects the bare
-            # /c/.../clang-cl that bash's command -v gives.
-            local clangcl
-            clangcl="$(command -v clang-cl.exe || true)"
-            if [ -z "$clangcl" ] && [ -x "/c/Program Files/LLVM/bin/clang-cl.exe" ]; then
-                clangcl="/c/Program Files/LLVM/bin/clang-cl.exe"
-            fi
-            if [ -n "$clangcl" ]; then
-                clangcl="$(cygpath -m "$clangcl")"
-                cc=(-DCMAKE_C_COMPILER="$clangcl" -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF)
-            fi
-            ;;
-    esac
-    cmake_build "$src" ${cc[@]+"${cc[@]}"} -DXZ_NLS=OFF -DXZ_DOC=OFF \
+    # imagecodecs: 0.94x with an MSVC build, 1.4x with a clang-cl build.
+    windows_clang_cl
+    cmake_build "$src" ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"} -DXZ_NLS=OFF -DXZ_DOC=OFF \
         -DXZ_TOOL_XZ=OFF -DXZ_TOOL_XZDEC=OFF -DXZ_TOOL_LZMADEC=OFF \
         -DXZ_TOOL_LZMAINFO=OFF -DXZ_TOOL_SCRIPTS=OFF
     mark_built xz "$v"
@@ -1081,7 +1130,16 @@ build_zfp() {
     echo "==> zfp $v"
     local src
     src=$(fetch_tar zfp "$v" "https://github.com/LLNL/zfp/archive/refs/tags/$v.tar.gz")
-    cmake_build "$src" -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_UTILITIES=OFF
+    # Windows builds zfp with clang-cl: measured against imagecodecs on a
+    # 4-core Windows laptop, a 2048 x 2048 float32 reversible encode ran
+    # at 0.70x with conda-forge's build, 0.71x with MSVC from this source,
+    # and 1.25x with clang-cl (fixed rate 8: 0.76x, 0.78x, 1.08x), with
+    # the same output. No OpenMP: opencodecs never selects zfp's OpenMP
+    # execution policy (it threads fixed-rate streams itself), and the
+    # OpenMP build would make the wheel ship an OpenMP runtime.
+    windows_clang_cl
+    cmake_build "$src" ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"} -DZFP_WITH_OPENMP=OFF \
+        -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DBUILD_UTILITIES=OFF
     mark_built zfp "$v"
 }
 

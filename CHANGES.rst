@@ -139,6 +139,16 @@ New:
     goes from 0.91x to 0.94x and encode, whose row load had the same
     shape, from 0.90x to 0.94x. The store loop alone runs 2 to 5 times
     faster with Apple clang, GCC, and MSVC.
+  - The Windows wheels build zfp, brotli, zstd, and c-blosc2 from source
+    with clang-cl instead of taking conda-forge's MSVC builds. Measured
+    against imagecodecs by swapping each DLL into the installed wheel:
+    ZFP encode 0.70x to 1.26x (fixed rate 0.77x to 1.07x), brotli decode
+    0.85x to 1.06x and encode 0.96x to 1.07x, zstd decode 0.96x to 1.15x,
+    blosc2 decode 0.85x to 0.96x, and B2ND encode 1.02x to 1.13x, with
+    the same output. MSVC builds of the same sources were no faster than
+    conda-forge's. The libraries the Windows wheels build from source
+    now compile with ``-O2``, which cl and clang-cl read as ``/O2``, in
+    place of ``-O3``, which both ignored.
 
 Readers:
 

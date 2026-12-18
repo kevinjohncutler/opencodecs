@@ -226,9 +226,12 @@ jobs:
           export OPENCODECS_LIBS_PREFIX="${CONDA_PREFIX}/Library"
           echo "=== cmake in PATH ==="; which cmake; cmake --version | head -1
           echo "=== relevant env ==="; env | grep -iE 'LDFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|CMAKE_ARGS|CONDA_TOOLCHAIN|CONDA_BACKUP' || true
-          # xz (liblzma, for the native .xz decoder) builds with clang-cl
-          # from the runner's LLVM: see build_xz in the script for why.
-          bash bench/build_codec_libs.sh --only=xz,SZ3,pcodec,SPERR,brunsli,mozjpeg
+          # xz (liblzma, for the native .xz decoder), zfp, brotli, zstd,
+          # and c-blosc2 build with clang-cl from the runner's LLVM: see
+          # their build_* functions in the script for why. They install
+          # into the conda prefix, so they replace the conda-forge builds
+          # that ci/environment.yml keeps for the Tests workflow.
+          bash bench/build_codec_libs.sh --only=xz,zfp,brotli,zstd,c-blosc2,SZ3,pcodec,SPERR,brunsli,mozjpeg
 
       # ---------- cibuildwheel ----------
       - name: Build wheels
