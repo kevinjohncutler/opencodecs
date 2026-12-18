@@ -335,9 +335,7 @@ tifffile is ahead: 17.0 ms against 15.5 ms a read, 0.91x.
 ### Codecs against imagecodecs
 
 Each row is one codec operation at the same settings in both packages:
-the opencodecs CI wheels built after 0.7.2 (commit abb64ed on the Mac
-and Linux and 76ea673 on Windows, with the HTJ2K rows everywhere and the
-SZ3 rows on Windows rerun on 1b1f001) against imagecodecs 2026.11.11,
+the opencodecs CI wheels of commit 0f3bf16 against imagecodecs 2026.11.11,
 each otherwise called with its defaults, on a 20-core Apple silicon
 Mac, a 64-core x86-64 Linux workstation, and a 4-core x86-64 Windows
 laptop. On Linux every process is
@@ -361,102 +359,102 @@ differ by a level or two.
 | Codec | Settings | Operation | Mac | Linux | Windows |
 |---|---|---|---:|---:|---:|
 | **Compression** | | | | | |
-| zstd | level 3 | encode | 1.04x | 1.00x | 1.08x |
-| zstd | level 3 | decode | 0.95x | 0.99x | 0.96x |
-| deflate | zlib stream, level 6 | encode | 2.66x | 2.30x | 2.47x |
-| deflate | zlib stream, level 6 | decode | 1.93x | 1.40x | 1.74x |
-| lz4 | frame format, default level | encode | 0.98x | 1.00x | 1.00x |
-| lz4 | frame format, default level | decode | 1.02x | 1.00x | 0.99x |
-| brotli | level 4 | encode | 0.94x | 1.00x | 0.96x |
-| brotli | level 4 | decode | 1.05x | 1.00x | 0.85x |
-| blosc2 | zstd, level 5, byte shuffle | encode | 0.99x | 1.03x | 0.96x |
-| blosc2 | zstd, level 5, byte shuffle | decode | 0.84x | 1.10x | 0.85x |
-| gzip | level 6 | encode | 0.97x | 0.97x | 0.92x |
-| gzip | level 6 | decode | 1.03x | 0.93x | 1.04x |
-| lzma | level 6 | encode | 1.25x | 1.00x | 1.04x |
-| lzma | level 6 | decode | 0.97x | 1.00x | 1.36x |
-| bz2 | level 9 | encode | 1.02x | 1.00x | 1.11x |
-| bz2 | level 9 | decode | 0.99x | 0.86x | 0.99x |
-| snappy |  | encode | 0.99x | 1.00x | 1.01x |
-| snappy |  | decode | 0.99x | 1.00x | 1.01x |
-| ISA-L | zlib stream, level 1 | encode | 1.02x | 1.00x | 1.01x |
-| ISA-L | zlib stream, level 1 | decode | 1.01x | 1.00x | 1.34x |
+| zstd | level 3 | encode | 1.00x | 1.01x | 1.04x |
+| zstd | level 3 | decode | 0.95x | 0.98x | 1.14x |
+| deflate | zlib stream, level 6 | encode | 2.68x | 2.28x | 2.43x |
+| deflate | zlib stream, level 6 | decode | 1.97x | 1.40x | 1.72x |
+| lz4 | frame format, default level | encode | 1.00x | 0.99x | 1.00x |
+| lz4 | frame format, default level | decode | 1.01x | 1.02x | 1.01x |
+| brotli | level 4 | encode | 0.99x | 1.01x | 1.10x |
+| brotli | level 4 | decode | 1.05x | 0.99x | 1.05x |
+| blosc2 | zstd, level 5, byte shuffle | encode | 0.98x | 1.03x | 1.02x |
+| blosc2 | zstd, level 5, byte shuffle | decode | 0.83x | 1.09x | 1.04x |
+| gzip | level 6 | encode | 1.02x | 0.97x | 0.92x |
+| gzip | level 6 | decode | 1.05x | 0.93x | 1.03x |
+| lzma | level 6 | encode | 1.42x | 0.99x | 1.04x |
+| lzma | level 6 | decode | 1.00x | 1.00x | 1.36x |
+| bz2 | level 9 | encode | 0.98x | 1.01x | 1.12x |
+| bz2 | level 9 | decode | 0.97x | 1.01x | 1.01x |
+| snappy |  | encode | 0.92x | 0.99x | 1.00x |
+| snappy |  | decode | 0.96x | 1.04x | 1.01x |
+| ISA-L | zlib stream, level 1 | encode | 1.02x | 1.00x | 1.00x |
+| ISA-L | zlib stream, level 1 | decode | 0.98x | 1.00x | 1.28x |
 | **TIFF compression** | | | | | |
-| LZW | TIFF flavor | encode | 1.07x | 1.10x | 1.10x |
-| LZW | TIFF flavor | decode | 1.09x | 1.34x | 0.98x |
-| PackBits |  | decode | 3.03x | 3.00x | 1.51x |
+| LZW | TIFF flavor | encode | 1.12x | 1.10x | 1.09x |
+| LZW | TIFF flavor | decode | 1.10x | 1.34x | 0.99x |
+| PackBits |  | decode | 3.12x | 2.76x | 1.49x |
 | **Filters** | | | | | |
-| delta | uint16, distance 1 | decode | 1.02x | 1.11x | 1.14x |
-| XOR | uint16, distance 1 | decode | 1.02x | 1.10x | 1.00x |
-| bitshuffle | 2-byte items | encode | 1.00x | 0.99x | 1.00x |
-| bitshuffle | 2-byte items | decode | 0.98x | 1.00x | 0.99x |
-| packed integers | 12-bit into uint16 | decode | 2.31x | 1.72x | 1.04x |
-| delta | uint16, distance 1 | encode | 1.26x | 1.06x | 1.01x |
-| XOR | uint16, distance 1 | encode | 1.25x | 1.09x | 1.00x |
-| float predictor | float32 | encode | 2.07x | 1.33x | 0.91x |
-| float predictor | float32 | decode | 2.55x | 1.90x | 1.34x |
-| packed integers | 12-bit from uint16 | encode | 1.83x | 2.25x | 1.12x |
-| quantize | float32, BitRound, 12 bits | encode | 2.06x | 3.19x | 1.82x |
+| delta | uint16, distance 1 | decode | 1.04x | 1.09x | 1.14x |
+| XOR | uint16, distance 1 | decode | 0.99x | 1.11x | 0.99x |
+| bitshuffle | 2-byte items | encode | 1.03x | 0.98x | 0.99x |
+| bitshuffle | 2-byte items | decode | 0.97x | 1.01x | 1.00x |
+| packed integers | 12-bit into uint16 | decode | 2.24x | 1.72x | 1.04x |
+| delta | uint16, distance 1 | encode | 1.17x | 1.05x | 1.00x |
+| XOR | uint16, distance 1 | encode | 1.16x | 1.07x | 1.01x |
+| float predictor | float32 | encode | 2.15x | 1.29x | 0.91x |
+| float predictor | float32 | decode | 2.56x | 1.89x | 1.34x |
+| packed integers | 12-bit from uint16 | encode | 1.91x | 2.21x | 1.13x |
+| quantize | float32, BitRound, 12 bits | encode | 2.00x | 2.78x | 1.80x |
 | **Image formats** | | | | | |
-| PNG | RGB uint8, level 6 | encode | 1.32x | 1.52x | 1.24x |
-| PNG | RGB uint8, level 6 | decode | 2.88x | 1.94x | 2.13x |
-| JPEG | RGB uint8, quality 90 | encode | 1.04x | 1.00x | 0.97x |
-| JPEG | RGB uint8, quality 90 | decode | 0.99x | 0.99x | 1.01x |
-| WebP | RGB uint8, lossy quality 75, method 4 | encode | 0.93x | 1.03x | 0.96x |
-| WebP | RGB uint8, lossy quality 75, method 4 | decode | 0.98x | 1.00x | 0.99x |
-| QOI | RGB uint8 | encode | 0.99x | 1.04x | 1.00x |
-| QOI | RGB uint8 | decode | 1.01x | 1.00x | 0.96x |
-| JPEG 2000 | uint16, lossless | encode | 8.04x (opencodecs threaded) | 5.55x (opencodecs threaded) | 2.68x (opencodecs threaded) |
-| JPEG 2000 | uint16, lossless | decode | 7.96x (opencodecs threaded) | 5.40x (opencodecs threaded) | 2.62x (opencodecs threaded) |
-| JPEG-LS | uint16, lossless | encode | 0.96x | 1.00x | 1.03x |
-| JPEG-LS | uint16, lossless | decode | 1.00x | 0.99x | 0.97x |
-| JPEG XL | RGB uint8, distance 1, effort 5 | encode | 5.48x (opencodecs threaded) | 3.35x (opencodecs threaded) | 3.06x (opencodecs threaded) |
-| JPEG XL | RGB uint8, distance 1, effort 5 | decode | 5.17x (opencodecs threaded) | 2.85x (opencodecs threaded) | 2.76x (opencodecs threaded) |
-| JPEG XL | uint16, lossless, effort 3 | encode | 8.67x (opencodecs threaded) | 3.19x (opencodecs threaded) | 2.94x (opencodecs threaded) |
-| JPEG XL | uint16, lossless, effort 3 | decode | 6.28x (opencodecs threaded) | 4.44x (opencodecs threaded) | 3.40x (opencodecs threaded) |
-| LERC | uint16, lossless | encode | 1.36x | 1.36x | 1.18x |
-| LERC | uint16, lossless | decode | 1.00x | 1.00x | 1.06x |
-| ZFP | float32, reversible | encode | 1.00x | 1.00x | 0.70x |
-| ZFP | float32, reversible | decode | 0.98x | 1.00x | 1.08x |
-| PNG | uint16 gray, level 6 | encode | 1.83x | 1.91x | 1.91x |
-| PNG | uint16 gray, level 6 | decode | 2.06x | 1.37x | 1.21x |
+| PNG | RGB uint8, level 6 | encode | 1.38x | 1.52x | 1.22x |
+| PNG | RGB uint8, level 6 | decode | 3.00x | 1.85x | 2.14x |
+| JPEG | RGB uint8, quality 90 | encode | 1.04x | 0.99x | 0.97x |
+| JPEG | RGB uint8, quality 90 | decode | 0.96x | 1.00x | 0.97x |
+| WebP | RGB uint8, lossy quality 75, method 4 | encode | 0.92x | 1.03x | 0.97x |
+| WebP | RGB uint8, lossy quality 75, method 4 | decode | 0.96x | 1.00x | 0.99x |
+| QOI | RGB uint8 | encode | 0.99x | 1.03x | 1.00x |
+| QOI | RGB uint8 | decode | 0.98x | 1.00x | 0.96x |
+| JPEG 2000 | uint16, lossless | encode | 7.09x (opencodecs threaded) | 5.51x (opencodecs threaded) | 2.71x (opencodecs threaded) |
+| JPEG 2000 | uint16, lossless | decode | 7.83x (opencodecs threaded) | 5.40x (opencodecs threaded) | 2.61x (opencodecs threaded) |
+| JPEG-LS | uint16, lossless | encode | 0.98x | 1.00x | 1.04x |
+| JPEG-LS | uint16, lossless | decode | 0.97x | 1.00x | 0.98x |
+| JPEG XL | RGB uint8, distance 1, effort 5 | encode | 5.36x (opencodecs threaded) | 3.32x (opencodecs threaded) | 3.07x (opencodecs threaded) |
+| JPEG XL | RGB uint8, distance 1, effort 5 | decode | 4.96x (opencodecs threaded) | 2.78x (opencodecs threaded) | 2.77x (opencodecs threaded) |
+| JPEG XL | uint16, lossless, effort 3 | encode | 8.76x (opencodecs threaded) | 3.10x (opencodecs threaded) | 2.96x (opencodecs threaded) |
+| JPEG XL | uint16, lossless, effort 3 | decode | 6.78x (opencodecs threaded) | 4.45x (opencodecs threaded) | 3.36x (opencodecs threaded) |
+| LERC | uint16, lossless | encode | 1.37x | 1.36x | 1.19x |
+| LERC | uint16, lossless | decode | 1.03x | 1.00x | 1.05x |
+| ZFP | float32, reversible | encode | 1.01x | 0.99x | 1.28x |
+| ZFP | float32, reversible | decode | 0.97x | 1.01x | 1.09x |
+| PNG | uint16 gray, level 6 | encode | 1.96x | 1.92x | 1.91x |
+| PNG | uint16 gray, level 6 | decode | 2.06x | 1.35x | 1.21x |
 | WebP | RGB uint8, lossless | encode | 0.99x | 0.99x | 0.97x |
-| WebP | RGB uint8, lossless | decode | 1.01x | 1.00x | 1.04x |
-| HTJ2K | uint16, lossless | encode | 1.01x | 0.96x | 0.94x |
-| HTJ2K | uint16, lossless | decode | 1.04x | 0.99x | 0.94x |
-| AVIF | RGB uint8, quality 75, speed 6 | encode | 11x (opencodecs threaded) | 5.25x (opencodecs threaded) | 3.89x (opencodecs threaded) |
-| AVIF | RGB uint8, quality 75, speed 6 | decode | 0.99x (output differs) | 0.96x (opencodecs threaded) (output differs) | 0.94x (opencodecs threaded) (output differs) |
-| GIF | 2048 x 2048 palette indices | encode | 0.94x | 0.96x | 0.88x |
-| GIF | 2048 x 2048 palette indices | decode | 1.81x | 1.46x | 1.43x |
-| BMP | RGB uint8 | encode | 7.24x | 2.09x | 2.28x |
-| BMP | RGB uint8 | decode | 1.77x | 2.01x | 1.87x |
-| Radiance HDR | float32 RGB, run-length | encode | 0.96x | 1.09x | 1.08x |
-| Radiance HDR | float32 RGB, run-length | decode | 1.20x | 1.19x | 1.52x |
-| BC1 | 2048 x 2048, decode to RGBA | decode | 4.05x (opencodecs threaded) | 1.98x (opencodecs threaded) | 2.39x (opencodecs threaded) |
-| BC7 | 2048 x 2048, decode to RGBA | decode | 12x (opencodecs threaded) | 5.10x (opencodecs threaded) | 4.35x (opencodecs threaded) |
+| WebP | RGB uint8, lossless | decode | 1.01x | 1.00x | 1.03x |
+| HTJ2K | uint16, lossless | encode | 0.99x | 0.94x | 0.95x |
+| HTJ2K | uint16, lossless | decode | 0.98x | 0.98x | 0.94x |
+| AVIF | RGB uint8, quality 75, speed 6 | encode | 12x (opencodecs threaded) | 5.26x (opencodecs threaded) | 3.92x (opencodecs threaded) |
+| AVIF | RGB uint8, quality 75, speed 6 | decode | 0.99x (output differs) | 0.95x (opencodecs threaded) (output differs) | 0.94x (output differs) |
+| GIF | 2048 x 2048 palette indices | encode | 2.16x | 2.08x | 2.22x |
+| GIF | 2048 x 2048 palette indices | decode | 1.80x | 1.48x | 1.43x |
+| BMP | RGB uint8 | encode | 6.67x | 2.01x | 2.28x |
+| BMP | RGB uint8 | decode | 1.69x | 2.02x | 1.87x |
+| Radiance HDR | float32 RGB, run-length | encode | 0.95x | 1.08x | 1.08x |
+| Radiance HDR | float32 RGB, run-length | decode | 1.04x | 1.21x | 1.53x |
+| BC1 | 2048 x 2048, decode to RGBA | decode | 4.16x (opencodecs threaded) | 1.91x (opencodecs threaded) | 2.49x (opencodecs threaded) |
+| BC7 | 2048 x 2048, decode to RGBA | decode | 10x (opencodecs threaded) | 4.99x (opencodecs threaded) | 4.31x (opencodecs threaded) |
 | **Scientific** | | | | | |
-| Rice | int16 | encode | 1.00x | 0.99x | 1.08x |
-| Rice | int16 | decode | 0.90x | 1.01x | 0.90x |
-| AEC | uint16, block 16, RSI 128 | encode | 1.01x | 0.98x | 0.99x |
-| AEC | uint16, block 16, RSI 128 | decode | 0.97x | 1.15x | 1.05x |
-| pcodec | uint16, default level | encode | 1.00x | 1.00x | 1.01x |
-| pcodec | uint16, default level | decode | 1.04x | 1.00x | 0.99x |
-| SZ3 | float32, absolute error 1e-3 | encode | 0.96x | 1.00x | 1.01x |
-| SZ3 | float32, absolute error 1e-3 | decode | 1.00x | 1.04x | 0.94x |
-| SPERR | float32, point-wise error 1e-3 | encode | 0.98x | 1.01x | 0.97x |
-| SPERR | float32, point-wise error 1e-3 | decode | 1.04x | 1.00x | 0.91x |
-| ZFP | float32, fixed rate 8 | encode | 0.91x | 1.00x | 0.77x |
-| ZFP | float32, fixed rate 8 | decode | 1.05x | 1.01x | 0.97x |
-| LERC | uint16, max error 1 | encode | 1.40x | 1.33x | 1.14x |
-| LERC | uint16, max error 1 | decode | 1.00x | 1.00x | 1.03x |
-| B2ND | uint16, zstd 5, bitshuffle | encode | 1.07x | 1.06x | 1.00x |
-| B2ND | uint16, zstd 5, bitshuffle | decode | 1.59x | 1.05x | 0.93x |
+| Rice | int16 | encode | 0.98x | 1.50x | 1.05x |
+| Rice | int16 | decode | 1.16x | 1.28x | 1.11x |
+| AEC | uint16, block 16, RSI 128 | encode | 1.02x | 0.98x | 0.99x |
+| AEC | uint16, block 16, RSI 128 | decode | 0.95x | 1.16x | 1.02x |
+| pcodec | uint16, default level | encode | 1.01x | 1.01x | 1.00x |
+| pcodec | uint16, default level | decode | 0.99x | 0.99x | 0.99x |
+| SZ3 | float32, absolute error 1e-3 | encode | 0.97x | 1.00x | 1.01x |
+| SZ3 | float32, absolute error 1e-3 | decode | 1.03x | 1.05x | 0.94x |
+| SPERR | float32, point-wise error 1e-3 | encode | 0.98x | 1.00x | 0.98x |
+| SPERR | float32, point-wise error 1e-3 | decode | 0.92x | 1.01x | 0.91x |
+| ZFP | float32, fixed rate 8 | encode | 0.99x | 1.01x | 1.07x |
+| ZFP | float32, fixed rate 8 | decode | 0.96x | 1.04x | 1.03x |
+| LERC | uint16, max error 1 | encode | 1.33x | 1.32x | 1.14x |
+| LERC | uint16, max error 1 | decode | 0.97x | 1.00x | 1.03x |
+| B2ND | uint16, zstd 5, bitshuffle | encode | 1.13x | 1.06x | 1.13x |
+| B2ND | uint16, zstd 5, bitshuffle | decode | 1.51x | 1.04x | 1.01x |
 | **JPEG tools** | | | | | |
-| JPEG transcode | 2048 x 2048 RGB, sequential | encode | 1.52x (opencodecs threaded) | 1.72x (opencodecs threaded) | 1.68x (opencodecs threaded) |
-| JPEG transcode | 2048 x 2048 RGB, to progressive | encode | 2.69x (opencodecs threaded) | 2.43x (opencodecs threaded) | 1.68x (opencodecs threaded) |
-| JPEG transcode | 2048 x 2048 RGB, crop 1024 center | encode | 1.46x | 1.55x | 1.48x |
-| JPEG transcode | 64 tiles of 256 into one image | encode | 2.73x (opencodecs threaded) | 1.97x (opencodecs threaded) | 1.89x (opencodecs threaded) |
-| JPEG merge | 8 strips of 256 rows, no re-encoding | encode | 5.29x | 7.02x | 4.55x |
+| JPEG transcode | 2048 x 2048 RGB, sequential | encode | 1.46x (opencodecs threaded) | 1.72x (opencodecs threaded) | 1.62x (opencodecs threaded) |
+| JPEG transcode | 2048 x 2048 RGB, to progressive | encode | 2.71x (opencodecs threaded) | 2.42x (opencodecs threaded) | 1.61x (opencodecs threaded) |
+| JPEG transcode | 2048 x 2048 RGB, crop 1024 center | encode | 1.45x | 1.53x | 1.42x |
+| JPEG transcode | 64 tiles of 256 into one image | encode | 2.75x (opencodecs threaded) | 1.96x (opencodecs threaded) | 1.87x (opencodecs threaded) |
+| JPEG merge | 8 strips of 256 rows, no re-encoding | encode | 5.30x | 7.01x | 4.50x |
 
 \* Both packages use libjxl 0.13.0, but on Linux their lossy decodes of
 the same file differ by 1 in about a third of the output values (never
@@ -464,15 +462,12 @@ more); on macOS and Windows they are identical. Lossless decodes match
 everywhere.
 
 opencodecs is ahead where it runs its own kernels (PackBits, BMP, BC1
-and BC7, GIF decode, the float predictor, quantize, and packed
+and BC7, GIF, Rice decode, the float predictor, quantize, and packed
 integers), builds PNG and deflate on libdeflate, decodes JPEG 2000 and
 JPEG XL and encodes AVIF on several threads by default, and transcodes
-or joins JPEG without re-encoding. Rows more than 9% behind, all in
-libraries both packages wrap: blosc2 decode on the Mac (zstd 1.6.0
-decodes about 20% slower than 1.5.7 on Arm; a fix is proposed upstream)
-and Windows; ZFP encode, brotli decode, and GIF encode on Windows;
-Rice decode on the Mac and Windows; and bz2 decode on Linux, which goes
-through Python's own `bz2` module and so whatever libbz2 Python links.
+or joins JPEG without re-encoding. One row is more than 9% behind:
+blosc2 decode on the Mac, where zstd 1.6.0 decodes about 20% slower
+than 1.5.7 on Arm (a fix is proposed upstream).
 Regenerate the table with `bench/bench_vs_imagecodecs.py`; the per-run medians are in
 `bench/results/vs_imagecodecs/`.
 
