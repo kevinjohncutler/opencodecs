@@ -231,6 +231,12 @@ before-all = [
 # Don't set OPENCODECS_*_PREFIX here — build_wheels.yml's
 # CIBW_ENVIRONMENT_LINUX overrides them with the cache-mount path.
 
+# --strip removes the symbol tables from every binary in the wheel, the
+# extensions and the libraries auditwheel bundles (dynamic symbols stay,
+# so imports and linking are unchanged). With -g0 on the extensions this
+# takes a manylinux x86-64 wheel from 51 MB to 21 MB.
+repair-wheel-command = "auditwheel repair --strip -w {dest_dir} {wheel}"
+
 [tool.cibuildwheel.macos]
 # macos-latest runners have brew preinstalled. Install codec libs in the
 # host shell before cibuildwheel invokes setup.py (cibuildwheel for macOS
