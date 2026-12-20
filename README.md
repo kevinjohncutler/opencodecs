@@ -726,7 +726,7 @@ build).
 
 ## Status
 
-- **v0.7.2** on PyPI (October 2026). Every wheel carries the same 40
+- **v0.8.0** on PyPI (December 2026). Every wheel carries the same 43
   compiled extensions, and `ci/check_wheel_contents.py` fails the
   release build if one goes missing.
 - About 7,700 tests locally, including a 40-dataset conformance corpus;

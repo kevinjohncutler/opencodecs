@@ -10,19 +10,23 @@ Versions follow the same ``YYYY.M.D`` cadence as upstream when we
 publish; the entries below cluster work by date rather than by
 release because most of it has shipped continuously to ``main``.
 
-Unreleased
-----------
+0.8.0 (2026-12-19)
+------------------
 
-Catching up with imagecodecs 2026.11.11 and with the libraries the wheels
-bundle. Where imagecodecs changed a default or a keyword, the published
-specification decides; where there is none, opencodecs now does what
-imagecodecs does. Nothing that used to be accepted is silently ignored.
+The bundled libraries move to their current releases, and the speed
+comparisons to imagecodecs 2026.11.11. Where imagecodecs changed a default
+or a keyword, the published specification decides; where there is none,
+opencodecs now does what imagecodecs does. Nothing that used to be
+accepted is silently ignored.
 
 Behavior that changes for existing code:
 
 - ``out=`` on a byte codec's encode or decode returns a view of the bytes
   written into ``out`` (a NumPy ``out`` gives a uint8 view of its first
-  bytes), as imagecodecs now does, instead of a copy.
+  bytes), as imagecodecs now does, instead of a copy. The result shares
+  memory with ``out``: code that reuses one ``out`` buffer across calls
+  and keeps the results must copy each one (``bytes(result)``) before
+  the next call overwrites it.
 - PNG ``filter`` values 1 to 4 are the filter types of the PNG
   specification (sub, up, average, Paeth); 5 and higher raise.
 - WebP encode is lossless when no ``level`` is given, and lossy at that
@@ -45,6 +49,9 @@ Behavior that changes for existing code:
 - JPEG-LS encode uses line interleave for four components, and SPIFF
   headers are written only with ``spiff=True``, both as imagecodecs
   2026.11.11 does, so its streams match imagecodecs byte for byte.
+- Two calls that used to succeed now raise: B2ND with options it cannot
+  honor (they were dropped), and decoding SZ3 ``ALGO_NOPRED`` streams,
+  which SZ3 3.4 cannot read.
 
 New:
 
