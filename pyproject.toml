@@ -10,7 +10,7 @@ name = "opencodecs"
 version = "0.8.0"
 description = "Streaming, network-aware image codecs for scientific imaging (prototype: JPEG XL)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "BSD-3-Clause"
 # Ship the project license and the third-party inventory in both the
 # sdist and the wheel. THIRD-PARTY.md matters for the wheel in
@@ -39,11 +39,9 @@ gpu = [
     "nvidia-nvimgcodec-cu13[nvjpeg,nvjpeg2k]; sys_platform != 'darwin'",
     "PyNvVideoCodec; sys_platform != 'darwin'",
 ]
-# zarr v3 is only available for Python ≥ 3.11 — but our zarr v3
-# BytesBytesCodec wrappers gracefully skip when zarr is < 3 (the
-# `_need_zarr_v3()` helper checks `zarr.__version__.startswith("3")`).
-# So we list `zarr` without a floor; on Py 3.10 pip resolves to 2.x and
-# the v3 wrapper tests skip; on Py 3.11+ pip picks 3.x and they run.
+# The zarr v3 BytesBytesCodec wrappers skip when zarr is older than 3
+# (the `_need_zarr_v3()` helper checks `zarr.__version__`), so `zarr` is
+# listed without a floor.
 zarr = ["numcodecs", "zarr"]
 # Reference implementations, used only by the tests that cross-check our
 # readers against somebody else's. Separate from `test` because they are
@@ -61,10 +59,7 @@ reference = [
     "rosettasciio",   # DM, EMD       (imports as `rsciio`)
     "tensorstore",    # N5
     "ndtiff",         # NDTiff
-    # czifile jumps from 2019.7.2.3 straight to the 2026 releases, which
-    # need 3.11+. Without the marker, pip on 3.10 resolves the 2019
-    # build, whose API the parity tests predate by seven years.
-    "czifile>=2026.3.12; python_version >= '3.11'",  # CZI
+    "czifile>=2026.3.12",  # CZI
     "nd2",            # ND2
     "readlif",        # LIF
     "oiffile",        # OIB
@@ -101,12 +96,6 @@ test = [
     "h5py",
     "numcodecs",
     "zarr",
-    # tomllib is 3.11+. Two test modules read the manifests and fall
-    # back to tomli, and without it declared that fallback SKIPPED on
-    # 3.10 rather than running -- so the capability-manifest and
-    # corpus-manifest guards quietly did not guard on the oldest
-    # supported interpreter, which is where they are most useful.
-    'tomli; python_version < "3.11"',
 ]
 
 [tool.setuptools.packages.find]
@@ -157,12 +146,9 @@ branch = false
 # Stable CPython versions only. Skip musllinux (no manylinux prebuilt
 # binaries for several of the codec libs there) and pp* (PyPy lacks the
 # C-extension compatibility we depend on).
-build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+build = "cp311-* cp312-* cp313-* cp314-* cp315-*"
 skip = ["*-musllinux*", "pp*"]
 build-frontend = "build"
-# zarr 3.x requires Python ≥ 3.11; let pip resolve to whatever fits the
-# wheel's interpreter (zarr 2.x on cp310, 3.x on cp311+). Tests that need
-# v3 wrappers skip via _need_zarr_v3() at runtime.
 test-requires = ["pytest", "tifffile>=2024.5.10", "h5py", "numcodecs", "zarr"]
 # Smoke-test each wheel inside cibuildwheel's isolated env. Don't run the
 # full suite — the test-on-host job already does that, and slowing wheel
