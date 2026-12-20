@@ -2003,9 +2003,17 @@ class build_ext(_build_ext):
 
     def build_extensions(self):
         family = "msvc" if self.compiler.compiler_type == "msvc" else "unix"
+        # Python's sysconfig compiles every extension with -g, and on
+        # Linux the DWARF stays in the .so: 106 of the 165 MB of binaries
+        # in a manylinux wheel was debug info. -g0 comes last, so it wins.
+        # OPENCODECS_DEBUG_SYMBOLS=1 keeps them for local debugging.
+        no_debug = ([] if family == "msvc"
+                    or os.environ.get("OPENCODECS_DEBUG_SYMBOLS") == "1"
+                    else ["-g0"])
         for ext in self.extensions:
             extra = _EXTRA_OPTIMIZATION.get(ext.name, {}).get(family, [])
-            ext.extra_compile_args = list(ext.extra_compile_args or []) + extra
+            ext.extra_compile_args = (list(ext.extra_compile_args or [])
+                                      + extra + no_debug)
         super().build_extensions()
 
     def run(self):

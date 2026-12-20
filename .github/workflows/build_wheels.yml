@@ -399,4 +399,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # skip-existing lets a publish that stopped partway (0.8.0 hit PyPI's
+      # project size limit after 13 files) be finished by a second run.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
