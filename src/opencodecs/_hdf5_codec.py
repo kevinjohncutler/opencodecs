@@ -35,10 +35,14 @@ class HdfReader(Reader):
     Random-access via ``[idx]`` reads a single chunk along axis 0; the
     full dataset is materialized via ``read()``. Multi-dataset files
     can be navigated via ``r.dataset_names`` and ``r.select(name)``.
+
+    A dataset whose samples are in another file is read if that file is
+    beside this one, as a link or a virtual dataset. For external storage,
+    and files elsewhere, pass ``allow_external=True``.
     """
 
     def __init__(self, path: "str | Path | Any",
-                 dataset: str | None = None):
+                 dataset: str | None = None, *, allow_external: bool = False):
         if not _HAVE_H5PY:  # pragma: no cover - h5py-missing branch
             raise ImportError(
                 "h5py is required for HDF5 support: pip install h5py")
@@ -52,7 +56,9 @@ class HdfReader(Reader):
         else:
             self._path = getattr(path, "name", repr(path))
             src = path
+        from ._h5_common import ExternalData
         self._h5 = h5py.File(src, "r")
+        self._external = ExternalData(self._h5, allow_external, "hdf5")
         self._dataset_names = _list_image_datasets(self._h5)
         if dataset is None:
             if not self._dataset_names:
@@ -60,12 +66,8 @@ class HdfReader(Reader):
                 raise ValueError(
                     f"{path}: no image-like datasets found")
             dataset = self._dataset_names[0]
-        self._dataset_name = dataset
-        self._ds = self._h5[dataset]
-        self.shape = tuple(self._ds.shape)
-        self.dtype = self._ds.dtype
-        self.n_frames = self.shape[0] if self._ds.ndim >= 3 else 1
         self.is_chunked = True
+        self.select(dataset)
 
     @property
     def dataset_names(self) -> list[str]:
@@ -73,14 +75,16 @@ class HdfReader(Reader):
 
     def select(self, name: str) -> "HdfReader":
         """Switch to a different dataset within the same open file."""
+        found = self._external.get(self._h5, name)
+        self._ds = self._h5[name] if found is None else found   # raises KeyError
         self._dataset_name = name
-        self._ds = self._h5[name]
         self.shape = tuple(self._ds.shape)
         self.dtype = self._ds.dtype
         self.n_frames = self.shape[0] if self._ds.ndim >= 3 else 1
         return self
 
     def iter_frames(self) -> Iterator[np.ndarray]:
+        self._external.check(self._ds)
         if self._ds.ndim < 3:
             yield self._ds[...]
             return
@@ -101,6 +105,7 @@ class HdfReader(Reader):
         user-space decoder for -- and returns the h5py result, so this
         is a fast path rather than a second implementation.
         """
+        self._external.check(self._ds)
         workers = resolve_workers(
             numthreads, self._chunk_count(),
             has_decode_work=getattr(self._ds, "compression", None) is not None,
@@ -133,12 +138,12 @@ class HdfReader(Reader):
         this method's original behavior.
         """
         from ._h5_common import read_h5_dataset
-        return read_h5_dataset(self._ds, idx, numthreads=n_workers,
+        return read_h5_dataset(self._external.check(self._ds), idx, numthreads=n_workers,
                                keep_integer_axes=True, max_pending_bytes=max_pending_bytes,
                                worker_budget=worker_budget, pipeline_stats=pipeline_stats)
 
     def __getitem__(self, idx) -> np.ndarray:
-        return self._ds[idx]
+        return self._external.check(self._ds)[idx]
 
     def close(self) -> None:
         self._h5.close()
@@ -146,10 +151,11 @@ class HdfReader(Reader):
 
 def _list_image_datasets(grp: "h5py.Group") -> list[str]:
     """Walk an h5py group and return paths to numeric datasets (>= 1D)."""
+    from ._h5_common import stored_rank
     names: list[str] = []
 
     def _visit(name, obj):
-        if isinstance(obj, h5py.Dataset) and obj.ndim >= 1 and (
+        if isinstance(obj, h5py.Dataset) and stored_rank(obj) >= 1 and (
             obj.dtype.kind in ("u", "i", "f")
         ):
             names.append(name)
@@ -192,15 +198,17 @@ class HdfCodec(Codec):
             return reader.read(numthreads=numthreads, max_pending_bytes=max_pending_bytes,
                                worker_budget=worker_budget)
 
-    def open(self, src: Any, *, dataset: str | None = None, **opts) -> Reader:
+    def open(self, src: Any, *, dataset: str | None = None,
+             allow_external: bool = False, **opts) -> Reader:
         # URL before path: a str starting with http(s) is not a
         # filename, and checking isinstance(str) first sent it to
         # h5py as one.
         if isinstance(src, str) and src.startswith(("http://", "https://")):
             from ._h5_common import h5_source
-            return HdfReader(h5_source(src), dataset=dataset)
+            return HdfReader(h5_source(src), dataset=dataset,
+                             allow_external=allow_external)
         if isinstance(src, (str, Path)):
-            return HdfReader(src, dataset=dataset)
+            return HdfReader(src, dataset=dataset, allow_external=allow_external)
         if isinstance(src, (bytes, bytearray, memoryview)) or hasattr(src, "read"):
             # h5py opens a file-like directly. This used to write every
             # non-path source to a temp file, explaining that "h5py
@@ -209,7 +217,8 @@ class HdfCodec(Codec):
             # imaris readers had already been contradicting in their
             # own copies of this helper for as long as they existed.
             from ._h5_common import h5_source
-            return HdfReader(h5_source(src), dataset=dataset)
+            return HdfReader(h5_source(src), dataset=dataset,
+                             allow_external=allow_external)
         raise TypeError(f"unsupported HDF5 source: {type(src).__name__}")
 
 

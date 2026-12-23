@@ -33,7 +33,7 @@ from .core.codec import ArrayReader
 
 
 
-from ._h5_common import h5_source as _h5_source
+from ._h5_common import ExternalData, h5_source as _h5_source
 
 class EmdError(Exception):
     """Raised for files that are not EMD, or that use an unknown layout."""
@@ -45,7 +45,7 @@ _DIM = re.compile(r"^dim\d+$")
 class EmdFile(ArrayReader):
     """Reader for one EMD file, in either the Berkeley or Velox schema."""
 
-    def __init__(self, path: Any):
+    def __init__(self, path: Any, *, allow_external: bool = False):
         try:
             import h5py
         except ImportError:                              # pragma: no cover
@@ -54,6 +54,7 @@ class EmdFile(ArrayReader):
             ) from None
         self._h5 = h5py.File(_h5_source(path), "r")
         self._h5py = h5py
+        self._external = ExternalData(self._h5, allow_external, "emd", EmdError)
         self._berkeley = self._find_berkeley()
         self._velox = [] if self._berkeley else self._find_velox()
         if not self._berkeley and not self._velox:
@@ -84,22 +85,18 @@ class EmdFile(ArrayReader):
 
     def _berkeley_array_name(self, group) -> str | None:
         h5py = self._h5py
-        for key, obj in group.items():
-            if isinstance(obj, h5py.Dataset) and not _DIM.match(key):
+        for key in group:
+            if not _DIM.match(key) and isinstance(self._external.get(group, key),
+                                                  h5py.Dataset):
                 return key
         return None
 
     def _find_velox(self) -> list[str]:
-        node = self._h5.get("Data")
-        if node is None:
-            return []
+        get = self._external.get
         out = []
         for kind in ("Image", "Spectrum", "SpectrumStream"):
-            grp = node.get(kind)
-            if grp is None:
-                continue
-            for key in grp:
-                if "Data" in grp[key]:
+            for key in get(self._h5, f"Data/{kind}") or ():
+                if get(self._h5, f"Data/{kind}/{key}/Data") is not None:
                     out.append(f"Data/{kind}/{key}")
         return sorted(out)
 
@@ -122,11 +119,9 @@ class EmdFile(ArrayReader):
         if not 0 <= index < len(paths):
             raise IndexError(
                 f"emd: dataset {index} out of range (0..{len(paths) - 1})")
-        group = self._h5[paths[index]]
-        if self._berkeley:
-            name = self._berkeley_array_name(group)
-            return group[name]
-        return group["Data"]
+        group = self._external.get(self._h5, paths[index])
+        name = self._berkeley_array_name(group) if self._berkeley else "Data"
+        return self._external.get(group, name)
 
     # An EMD file holds separate datasets that need not share a shape,
     # so a "frame" is a whole dataset and ``shape``/``dtype`` describe
@@ -159,7 +154,8 @@ class EmdFile(ArrayReader):
     def asarray(self, index: int = 0, *, numthreads: int | None = None,
                 max_pending_bytes: int | None = None) -> np.ndarray:
         from ._h5_common import read_h5_dataset
-        return read_h5_dataset(self._dataset(index), numthreads=numthreads,
+        return read_h5_dataset(self._external.check(self._dataset(index)),
+                               numthreads=numthreads,
                                max_pending_bytes=max_pending_bytes)
 
     def axes(self, index: int = 0) -> list[np.ndarray]:
@@ -175,17 +171,18 @@ class EmdFile(ArrayReader):
         group = self._h5[self._berkeley[index]]
         names = sorted((k for k in group if _DIM.match(k)),
                        key=lambda k: int(k[3:]))
-        return [group[k][...] for k in names]
+        return [self._external.check(self._external.get(group, k))[...]
+                for k in names]
 
     def metadata(self, index: int = 0) -> dict:
         """Velox stores JSON metadata as a uint8 array; decode it."""
         if self._berkeley:
             group = self._h5[self._berkeley[index]]
             return {k: group.attrs[k] for k in group.attrs}
-        group = self._h5[self._velox[index]]
-        node = group.get("Metadata")
+        node = self._external.get(self._h5, f"{self._velox[index]}/Metadata")
         if node is None:
             return {}
+        self._external.check(node)
         raw = np.asarray(node[:, 0] if node.ndim == 2 else node[...])
         text = raw.tobytes().rstrip(b"\x00").decode("utf-8", "replace")
         try:

@@ -7,7 +7,10 @@ HDF5, EMD, and Imaris readers apply the same selection and filter rules.
 from __future__ import annotations
 
 import io
+import os
 from typing import Any
+
+from .core.references import name_inside
 
 
 def h5_source(src: Any) -> Any:
@@ -42,6 +45,195 @@ def h5_source(src: Any) -> Any:
 
 
 __all__ = ["h5_source", "read_h5_dataset"]
+
+
+class ExternalData:
+    """Keeps an HDF5 file from passing off other files as its own data.
+
+    A dataset can be a link into another HDF5 file, a view of datasets in
+    other files (virtual), or a range of bytes of any file at all (external
+    storage), each under a name the file chose. Acquisition software writes
+    links and virtual datasets for files beside the main one, so those are
+    followed. Anything else raises ``error`` unless the caller passed
+    ``allow_external=True``, and so does external storage, whose names HDF5
+    looks up in the current directory.
+
+    An HDF5 file read from memory or a URL has no folder, so nothing it
+    names is followed; HDF5 crashes on virtual datasets there.
+
+    Readers reach every object through :meth:`get`, which looks at the names
+    before HDF5 opens the files. Refusing the samples afterwards is too late:
+    on Windows, opening a file of another host signs in to that host.
+    """
+
+    def __init__(self, h5, allow: bool, what: str,
+                 error: type[Exception] = ValueError):
+        self._on_disk = h5.driver != "fileobj"
+        self._allow = allow and self._on_disk
+        self._fileno = _object_key(h5["/"])[0]
+        self._what, self._error = what, error
+        self._passed: set = set()
+        self._folders = ()
+        if self._on_disk:
+            self._folders = tuple(
+                os.path.dirname(path) for path in
+                (os.path.abspath(h5.filename), os.path.realpath(h5.filename)))
+
+    def check(self, dataset):
+        """``dataset``, once its samples are known to be the file's own."""
+        if not self._allow:
+            key = _object_key(dataset)
+            if key not in self._passed:
+                self._visit(dataset, set())
+                self._passed.add(key)
+        return dataset
+
+    def get(self, group, path):
+        """``group[path]``, or None where that is missing or a broken link."""
+        import h5py
+
+        if not self._allow:
+            key = _object_key(group), path
+            if key not in self._passed:
+                self._follow(group, path, [])
+                self._passed.add(key)
+        found = group.get(path)
+        if isinstance(found, h5py.Dataset) and _grows(found):
+            self.check(found)
+        return found
+
+    def _follow(self, group, path, links):
+        """Raise ``error`` if a link on the way from ``group`` to ``path``
+        leads to a file outside this one's folder. ``links`` collects the
+        links seen, of which HDF5 follows 16 at most."""
+        import h5py
+
+        node = group.file["/"] if path.startswith("/") else group
+        for part in path.split("/"):
+            if part in ("", "."):
+                continue
+            name = part.encode("utf-8", "surrogateescape")
+            if not isinstance(node, h5py.Group) or not node.id.links.exists(name):
+                return
+            kind = node.id.links.get_info(name).type
+            if kind != h5py.h5l.TYPE_HARD:
+                links.append(part)
+                if len(links) > 16:
+                    raise self._error(f"{self._what}: too many links to {path!r}")
+                target = node.id.links.get_val(name)
+                if kind == h5py.h5l.TYPE_SOFT:
+                    self._follow(node, target.decode("utf-8", "surrogateescape"),
+                                 links)
+                else:
+                    self._leave(node, part, os.fsdecode(target[0]),
+                                target[1].decode("utf-8", "surrogateescape"), links)
+            node = node.get(part)
+
+    def _leave(self, group, link, name, target, links):
+        """:meth:`_follow` for a link to ``target`` in the file ``name``."""
+        import h5py
+        from h5py import h5f, h5p
+
+        what = f"{group.name.rstrip('/')}/{link}"
+        # A name that starts so can be another host's, or a device.
+        if not self._on_disk or name.replace("\\", "/").startswith(("//", "/??/")):
+            self._refuse(what, name)
+        home = os.path.dirname(os.path.abspath(group.file.filename))
+        path = os.path.normpath(os.path.join(home, name))
+        if not self._inside(os.path.dirname(path)):
+            if os.path.exists(path):
+                self._refuse(what, name)
+            # HDF5 looks beside the file for an absolute name it cannot find.
+            path = os.path.join(home, os.path.basename(path))
+        if os.path.exists(path):
+            # As HDF5 opens the file of a link; two ways at once are an error.
+            weak = h5p.create(h5p.FILE_ACCESS)
+            weak.set_fclose_degree(h5f.CLOSE_WEAK)
+            with h5py.File(h5f.open(os.fsencode(path), h5f.ACC_RDONLY, weak)) as other:
+                self._follow(other, target, links)
+        elif os.path.exists(name):
+            # Not beside the file, so HDF5 tries the current directory.
+            self._refuse(what, name)
+
+    def _inside(self, folder):
+        return any(folder == own or folder.startswith(os.path.join(own, ""))
+                   for own in self._folders)
+
+    def _refuse(self, what, name):
+        hint = ("pass allow_external=True if you trust it" if self._on_disk else
+                "a file that is not opened by its path cannot do that")
+        raise self._error(
+            f"{self._what}: {what!r} takes its data from another file, "
+            f"{name!r}; {hint}")
+
+    def _visit(self, dataset, seen):
+        import h5py
+
+        if not isinstance(dataset, h5py.Dataset):
+            return
+        home = None
+        if self._on_disk:
+            where = os.path.abspath(dataset.file.filename)
+            home = os.path.dirname(where)
+            if not self._inside(home):
+                self._refuse(dataset.name, where)
+        elif _object_key(dataset)[0] != self._fileno:
+            self._refuse(dataset.name, dataset.file.filename)
+        key = (home and where, dataset.name)
+        if key in seen:
+            return
+        seen.add(key)
+        for name, _offset, _size in dataset.external or ():
+            self._refuse(dataset.name, name)
+        if not dataset.is_virtual:
+            return
+        for name, source in sorted({(part.file_name, part.dset_name)
+                                    for part in dataset.virtual_sources()}):
+            if name == ".":
+                self._visit(self.get(dataset.file, source), seen)
+                continue
+            # HDF5 expands "%b" in these names, to any number of files.
+            if home is None or "%" in name:
+                self._refuse(dataset.name, name)
+            name_inside(name, self._what, self._error,
+                        "; pass allow_external=True if you trust it")
+            path = os.path.join(home, name)
+            if os.path.exists(path):
+                with h5py.File(path, "r") as other:
+                    self._visit(self.get(other, source), seen)
+            elif os.path.exists(name):
+                # Not beside the file, so HDF5 tries the current directory.
+                self._refuse(dataset.name, name)
+
+
+def _grows(dataset) -> bool:
+    """Whether HDF5 opens other files to tell the shape of ``dataset``: a
+    virtual one that grows with its sources."""
+    if not dataset.is_virtual:
+        return False
+    plist = dataset.id.get_create_plist()
+    for i in range(plist.get_virtual_count()):
+        space = plist.get_virtual_vspace(i)
+        if space.get_simple_extent_dims(True) != space.get_simple_extent_dims():
+            return True
+    return False
+
+
+def stored_rank(dataset) -> int:
+    """``dataset.ndim``, without opening the sources of a virtual dataset."""
+    if dataset.is_virtual:
+        plist = dataset.id.get_create_plist()
+        if plist.get_virtual_count():
+            return plist.get_virtual_vspace(0).get_simple_extent_ndims()
+    return dataset.ndim
+
+
+def _object_key(obj):
+    """Which object of which open file ``obj`` is."""
+    import h5py
+
+    info = h5py.h5o.get_info(obj.id)
+    return info.fileno, info.addr
 
 
 def read_h5_dataset(dataset, selection=None, *, numthreads=None,

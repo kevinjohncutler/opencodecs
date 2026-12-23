@@ -46,13 +46,14 @@ class EmdCodec(Codec):
         """
         return False
 
-    def open(self, src: Any):
+    def open(self, src: Any, *, allow_external: bool = False):
         from ._emd import EmdFile
-        return EmdFile(src)
+        return EmdFile(src, allow_external=allow_external)
 
-    def decode(self, src: Any, **opts) -> np.ndarray:
+    def decode(self, src: Any, *, allow_external: bool = False,
+               **opts) -> np.ndarray:
         index = opts.pop("index", 0)
-        with self.open(src) as f:
+        with self.open(src, allow_external=allow_external) as f:
             return f.asarray(index)
 
     def encode(self, data: Any, *, dest=None, **opts):

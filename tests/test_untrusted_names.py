@@ -301,3 +301,187 @@ def test_nrrd_data_below_the_header_still_reads(tmp_path):
         "NRRD0004\ntype: uint8\ndimension: 1\nsizes: 64\nencoding: raw\n"
         "data file: ./raw/a.raw\n\n", newline="\n")
     assert oc.get_codec("nrrd").decode(tmp_path / "a.nhdr").tobytes() == CANARY
+
+
+# --- HDF5: links, virtual datasets, and external storage -----------------
+
+@pytest.fixture
+def h5_files(tmp_path, monkeypatch):
+    """scan/main.h5, whose datasets take their samples from other files."""
+    h5py = pytest.importorskip("h5py")
+    scan, cwd = tmp_path / "scan", tmp_path / "cwd"
+    (scan / "sub").mkdir(parents=True)
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    data = np.frombuffer(CANARY, np.uint8)
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    (cwd / "local.bin").write_bytes(CANARY)
+    for path in (tmp_path / "far.h5", scan / "near.h5", scan / "sub" / "near.h5",
+                 cwd / "cwd.h5"):
+        with h5py.File(path, "w") as f:
+            f["d"] = data
+    far = str(tmp_path / "far.h5")
+    with h5py.File(scan / "near.h5", "a") as f:
+        f["on"] = h5py.ExternalLink(far, "/d")
+        f.create_dataset("raw", (64,), "u1", external=[(str(tmp_path / "secret.bin"), 0, 64)])
+
+    def view(f, name, source, dataset="d"):
+        layout = h5py.VirtualLayout(shape=(64,), dtype="u1")
+        layout[:] = h5py.VirtualSource(source, dataset, shape=(64,))
+        f.create_virtual_dataset(name, layout, fillvalue=0)
+
+    with h5py.File(scan / "main.h5", "w") as f:
+        f["own"] = data
+        view(f, "view own", ".", "own")
+        view(f, "view near", "near.h5")
+        view(f, "view sub", "sub/near.h5")
+        view(f, "view missing", "gone.h5")
+        view(f, "view far", far)
+        view(f, "view parent", "../far.h5")
+        view(f, "view cwd", "cwd.h5")
+        view(f, "view near raw", "near.h5", "raw")
+        view(f, "view near on", "near.h5", "on")
+        f.create_dataset("raw", (64,), "u1", external=[(str(tmp_path / "secret.bin"), 0, 64)])
+        f.create_dataset("raw cwd", (64,), "u1", external=[("local.bin", 0, 64)])
+        view(f, "view own raw", ".", "raw")
+        for name, target, dataset in (
+                ("link near", "near.h5", "/d"), ("link far", far, "/d"),
+                ("link parent", "../far.h5", "/d"), ("link cwd", "cwd.h5", "/d"),
+                ("link near raw", "near.h5", "/raw"), ("link near on", "near.h5", "/on")):
+            f[name] = h5py.ExternalLink(target, dataset)
+    return scan / "main.h5"
+
+_H5_OWN = ("own", "view own")
+
+_H5_NEAR = ("view near", "view sub", "link near")
+
+_H5_OUTSIDE = ("view far", "view parent", "view cwd", "view near raw", "view near on",
+               "raw", "raw cwd", "view own raw", "link far", "link parent",
+               "link cwd", "link near raw", "link near on")
+
+
+def test_hdf5_reads_its_own_folder(h5_files):
+    codec = oc.get_codec("hdf5")
+    for name in _H5_OWN + _H5_NEAR:
+        assert codec.decode(h5_files, dataset=name).tobytes() == CANARY, name
+    assert not codec.decode(h5_files, dataset="view missing").any()
+    for name in _H5_OWN:
+        assert codec.decode(h5_files.read_bytes(), dataset=name).tobytes() == CANARY
+
+
+@pytest.mark.parametrize("name", _H5_OUTSIDE)
+def test_hdf5_does_not_read_other_files(h5_files, name):
+    codec = oc.get_codec("hdf5")
+    for _ in range(2):
+        if name.startswith("link") and name != "link near raw":
+            # HDF5 opens the other file to know anything about the dataset.
+            with pytest.raises(ValueError, match="allow_external"):
+                codec.open(h5_files, dataset=name)
+            continue
+        with codec.open(h5_files, dataset=name) as reader:
+            for read in (reader.read, reader.read_parallel, lambda: reader[0]):
+                with pytest.raises(ValueError, match="allow_external"):
+                    read()
+    if "raw" in name or "far" in name:
+        assert codec.decode(h5_files, dataset=name,
+                            allow_external=True).tobytes() == CANARY
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_hdf5_in_memory_reads_no_file(h5_files, allow):
+    codec = oc.get_codec("hdf5")
+    data = h5_files.read_bytes()
+    for name in ("view near", "view far", "raw", "view own raw"):
+        with pytest.raises(ValueError, match="another file"):
+            codec.decode(data, dataset=name, allow_external=allow)
+
+
+@pytest.mark.parametrize("host", ["\\\\127.0.0.1\\none\\x.h5", "//127.0.0.1/none/x.h5",
+                                  "\\??\\UNC\\127.0.0.1\\none\\x.h5"])
+def test_hdf5_does_not_contact_a_host_that_a_file_names(tmp_path, monkeypatch, host):
+    # Windows signs in to a host to learn that a file there does not exist, so
+    # these must be refused by name, not reported as missing.
+    h5py = pytest.importorskip("h5py")
+    monkeypatch.chdir(tmp_path)
+    layout = h5py.VirtualLayout(shape=(4, 8), dtype="u1", maxshape=(None, 8))
+    source = h5py.VirtualSource(host, "d", shape=(4, 8), maxshape=(None, 8))
+    layout[0:h5py.h5s.UNLIMITED] = source[0:h5py.h5s.UNLIMITED]
+    with h5py.File("a.h5", "w") as f:
+        f["own"] = np.zeros((4, 8), "u1")
+        f["link"] = h5py.ExternalLink(host, "/d")
+        f["root"] = h5py.ExternalLink(host, "/")
+        f["soft"] = h5py.SoftLink("/root/d")
+        f.create_virtual_dataset("grows", layout)
+    codec = oc.get_codec("hdf5")
+    with codec.open("a.h5", dataset="own") as reader:
+        assert sorted(reader.dataset_names) == ["grows", "own"]
+        for name in ("link", "soft", "root/d", "grows"):
+            with pytest.raises(ValueError, match="allow_external"):
+                reader.select(name)
+    with open("a.h5", "rb") as f:
+        data = f.read()
+    for name in ("link", "soft", "grows"):
+        with pytest.raises(ValueError, match="another file"):
+            codec.decode(data, dataset=name)
+
+    with h5py.File("berkeley.emd", "w") as f:
+        f.create_group("data").attrs["emd_group_type"] = 1
+        f["data"]["data"] = h5py.ExternalLink(host, "/d")
+    with h5py.File("velox.emd", "w") as f:
+        f["Data"] = h5py.ExternalLink(host, "/Data")
+    for name in ("berkeley.emd", "velox.emd"):
+        with pytest.raises(Exception, match="allow_external"):
+            oc.open(name)
+    levels = "DataSet/ResolutionLevel 0"
+    for name, group, link in (("a.ims", f"{levels}/TimePoint 0/Channel 0", "Data"),
+                              ("b.ims", "DataSet", "ResolutionLevel 0")):
+        with h5py.File(name, "w") as f:
+            f.create_group(group)[link] = h5py.ExternalLink(host, "/x")
+        with pytest.raises(Exception, match="allow_external"):
+            with oc.open_pyramid(name) as pyramid:
+                pyramid.read()
+
+
+def test_hdf5_links_between_files_that_moved_together(tmp_path):
+    # HDF5 looks beside the file for an absolute name that is gone.
+    h5py = pytest.importorskip("h5py")
+    data = np.frombuffer(CANARY, np.uint8)
+    with h5py.File(tmp_path / "part.h5", "w") as f:
+        f["d"] = data
+    with h5py.File(tmp_path / "main.h5", "w") as f:
+        f["own"] = data
+        f["moved"] = h5py.ExternalLink(str(tmp_path / "gone" / "part.h5"), "/d")
+        f["alias"] = h5py.SoftLink("moved")
+        f["loop"] = h5py.SoftLink("/loop")
+    codec = oc.get_codec("hdf5")
+    with codec.open(tmp_path / "main.h5", dataset="moved") as first:
+        for name in ("moved", "alias", "own"):    # while the linked file is open
+            assert codec.decode(tmp_path / "main.h5", dataset=name).tobytes() == CANARY
+        assert first.read().tobytes() == CANARY
+        for name in ("loop", "missing"):
+            with pytest.raises((KeyError, ValueError)):
+                first.select(name)
+
+
+def test_emd_and_imaris_do_not_read_other_files(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    outside = dict(shape=(1, 8, 8), dtype="u1",
+                   external=[(str(tmp_path / "secret.bin"), 0, 64)])
+    with h5py.File(tmp_path / "a.emd", "w") as f:
+        group = f.create_group("data")
+        group.attrs["emd_group_type"] = 1
+        group.create_dataset("data", **outside)
+    with h5py.File(tmp_path / "a.ims", "w") as f:
+        f.create_group("DataSet/ResolutionLevel 0/TimePoint 0/Channel 0"
+                       ).create_dataset("Data", **outside)
+    codec = oc.get_codec("emd")
+    with pytest.raises(Exception, match="allow_external"):
+        codec.decode(tmp_path / "a.emd")
+    assert codec.decode(tmp_path / "a.emd", allow_external=True).tobytes() == CANARY
+    with oc.open_pyramid(tmp_path / "a.ims") as pyramid:
+        for read in (pyramid.read, lambda: pyramid.read_region(0)):
+            with pytest.raises(Exception, match="allow_external"):
+                read()
+    with oc.open_pyramid(tmp_path / "a.ims", allow_external=True) as pyramid:
+        assert pyramid.read().tobytes() == CANARY

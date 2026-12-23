@@ -36,7 +36,7 @@ from .core.pyramid import PyramidLevel, PyramidReader
 
 
 
-from ._h5_common import h5_source as _h5_source
+from ._h5_common import ExternalData, h5_source as _h5_source
 
 class ImarisError(Exception):
     """Raised for files that are not Imaris, or that we cannot interpret."""
@@ -96,9 +96,14 @@ class _ImarisLevelAccessor:
 
 
 class ImarisReader(PyramidReader):
-    """Reader for one Imaris .ims file."""
+    """Reader for one Imaris .ims file.
 
-    def __init__(self, path: Any, *, timepoint: int = 0, channel: int = 0):
+    ``allow_external`` follows data the file takes from other files, as in
+    :class:`opencodecs._hdf5_codec.HdfReader`.
+    """
+
+    def __init__(self, path: Any, *, timepoint: int = 0, channel: int = 0,
+                 allow_external: bool = False):
         try:
             import h5py
         except ImportError:                              # pragma: no cover
@@ -106,13 +111,15 @@ class ImarisReader(PyramidReader):
                 "imaris: reading .ims needs h5py; install opencodecs[hdf5]"
             ) from None
         self._h5 = h5py.File(_h5_source(path), "r")
-        if "DataSet" not in self._h5:
+        self._external = ExternalData(self._h5, allow_external, "imaris",
+                                      ImarisError)
+        ds = self._external.get(self._h5, "DataSet")
+        if ds is None:
             self._h5.close()
             raise ImarisError(
                 "imaris: no /DataSet group; this is an HDF5 file but not an "
                 "Imaris one")
 
-        ds = self._h5["DataSet"]
         # "ResolutionLevel 10" must sort after "ResolutionLevel 9".
         self._level_names = sorted(
             (k for k in ds.keys() if k.startswith("ResolutionLevel")),
@@ -121,12 +128,12 @@ class ImarisReader(PyramidReader):
             self._h5.close()
             raise ImarisError("imaris: /DataSet has no ResolutionLevel groups")
 
-        first = ds[self._level_names[0]]
+        first = self._external.get(ds, self._level_names[0])
         self._timepoint_names = sorted(
             (k for k in first.keys() if k.startswith("TimePoint")),
             key=lambda k: int(k.rsplit(" ", 1)[-1]))
         self._channel_names = sorted(
-            (k for k in first[self._timepoint_names[0]].keys()
+            (k for k in self._external.get(first, self._timepoint_names[0]).keys()
              if k.startswith("Channel")),
             key=lambda k: int(k.rsplit(" ", 1)[-1]))
 
@@ -146,15 +153,16 @@ class ImarisReader(PyramidReader):
 
     def _channel_group(self, level: int, timepoint: int, channel: int):
         try:
-            return (self._h5["DataSet"][self._level_names[level]]
-                    [self._timepoint_names[timepoint]]
-                    [self._channel_names[channel]])
+            path = "/".join(("DataSet", self._level_names[level],
+                             self._timepoint_names[timepoint],
+                             self._channel_names[channel]))
         except IndexError:
             raise IndexError(
                 f"imaris: level={level} timepoint={timepoint} "
                 f"channel={channel} out of range "
                 f"({self.n_levels}, {self.n_timepoints}, {self.n_channels})"
             ) from None
+        return self._external.get(self._h5, path)
 
     def level_shape(self, level: int) -> tuple[int, int, int]:
         """True ``(Z, Y, X)`` for a level, ignoring the stored padding.
@@ -164,7 +172,7 @@ class ImarisReader(PyramidReader):
         everywhere would over-crop every coarser level.
         """
         g = self._channel_group(level, self.timepoint, self.channel)
-        stored = g["Data"].shape
+        stored = self._external.get(g, "Data").shape
         sizes = tuple(_attr_int(g, f"ImageSize{a}") for a in ("Z", "Y", "X"))
         return tuple(
             s if (s is not None and 0 < s <= st) else st
@@ -173,7 +181,7 @@ class ImarisReader(PyramidReader):
     @property
     def dtype(self) -> np.dtype:
         g = self._channel_group(0, self.timepoint, self.channel)
-        return np.dtype(g["Data"].dtype)
+        return np.dtype(self._external.get(g, "Data").dtype)
 
     @property
     def levels(self) -> list[PyramidLevel]:
@@ -217,7 +225,8 @@ class ImarisReader(PyramidReader):
         finally:
             self.timepoint, self.channel = saved_tp, saved_ch
         from ._h5_common import read_h5_dataset
-        return read_h5_dataset(g["Data"], np.s_[:z, :y, :x],
+        data = self._external.check(self._external.get(g, "Data"))
+        return read_h5_dataset(data, np.s_[:z, :y, :x],
                                numthreads=numthreads, max_pending_bytes=max_pending_bytes)
 
     def _read_region(self, level: PyramidLevel, y0: int, y1: int,
@@ -237,7 +246,8 @@ class ImarisReader(PyramidReader):
         g = self._channel_group(index, self.timepoint, self.channel)
         z, _, _ = self.level_shape(index)
         from ._h5_common import read_h5_dataset
-        region = read_h5_dataset(g["Data"], np.s_[:z, y0:y1, x0:x1])
+        data = self._external.check(self._external.get(g, "Data"))
+        region = read_h5_dataset(data, np.s_[:z, y0:y1, x0:x1])
         # A 2-D acquisition is the common case; drop the singleton z so
         # read_region returns (y, x) like the other pyramid backends.
         return region[0] if region.shape[0] == 1 else region
@@ -247,23 +257,21 @@ class ImarisReader(PyramidReader):
     @property
     def info(self) -> dict[str, str]:
         """Decoded /DataSetInfo/Image attributes."""
-        if "DataSetInfo" not in self._h5 or "Image" not in self._h5["DataSetInfo"]:
+        img = self._external.get(self._h5, "DataSetInfo/Image")
+        if img is None:
             return {}
-        img = self._h5["DataSetInfo"]["Image"]
         return {k: _attr_str(img, k) or "" for k in img.attrs}
 
     def channel_info(self, channel: int = 0) -> dict[str, str]:
-        info = self._h5.get("DataSetInfo")
-        key = f"Channel {channel}"
-        if info is None or key not in info:
+        info = self._external.get(self._h5, f"DataSetInfo/Channel {channel}")
+        if info is None:
             return {}
-        return {k: _attr_str(info[key], k) or "" for k in info[key].attrs}
+        return {k: _attr_str(info, k) or "" for k in info.attrs}
 
     @property
     def voxel_size(self) -> tuple[float, float, float]:
         """``(z, y, x)`` physical size per voxel, from the extent bounds."""
-        img = self._h5.get("DataSetInfo", {}).get("Image") \
-            if "DataSetInfo" in self._h5 else None
+        img = self._external.get(self._h5, "DataSetInfo/Image")
         if img is None:
             return (0.0, 0.0, 0.0)
         shape = self.level_shape(0)
