@@ -300,3 +300,34 @@ except (m.SperrError, MemoryError) as e:
     pytest.importorskip("opencodecs.codecs._sperr")
     done = _child(code, stream)
     assert (done.returncode, done.stdout.strip()) == (0, "caught"), done.stderr[-800:]
+
+
+# ---- LERC ----
+
+# A 12 x 12 float32 blob, damaged, with a valid checksum.
+LERC_V6 = _unpack(
+    "c-r$xElM_0U}Iol=(W7=zyqW~m=TC405Jy;7XmpTdF<fJehAIsfL(q8P~O3Tff;HDBiL9*"
+    "BsLR6K9FPvG8-CzxQ&6a0my0ubDJC*7?>0i4m1G`Z*gEgz~G<&lt=(7Z~#g>v_Z5qFfueW"
+    "18r#m3IkO$G$=480JSzMa3wG}Bq$^(FaS}5LSq7x0)s-6Ktlo0I)+k^<5(CVeys($14uWw"
+    "W;cpK+-=D~6gXh?q>aO&*ERW~s#tA?km)q$`VW<_3jVX4cIlj3{`A0=MfUGM%>2CJ4?j@x"
+    "ACL|J?cP8}")
+
+
+def test_lerc_damaged_zlib_wrapper():
+    _refused("_lerc", "m.decode(data)", b"\x78\x9c" + bytes(range(64)),
+             "LercError", "zlib")
+
+
+def test_lerc_v6_huffman_plane():
+    """A float blob of version 6 with a valid checksum and a damaged plane.
+
+    The fault is Lerc's, fixed by patches/lerc. A library built without that
+    patch (conda-forge's, Homebrew's) still aborts here.
+    """
+    pytest.importorskip("opencodecs.codecs._lerc")
+    done = _child("from opencodecs.codecs import _lerc as m\n"
+                  "try:\n    m.decode(data)\n"
+                  "except m.LercError:\n    print('refused')\n", LERC_V6)
+    if done.returncode != 0:
+        pytest.xfail("the linked Lerc lacks patches/lerc/0001-fpl-huffman-double-free")
+    assert done.stdout.strip() == "refused"

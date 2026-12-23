@@ -1,0 +1,18 @@
+Do not free a byte plane twice when its Huffman data is damaged.
+
+In lossless float blobs of version 6, fpl_Compression::extract_buffer
+frees the plane it could not decode but leaves the caller's pointer set,
+and LosslessFPCompression::DecodeHuffmanFltSlice frees it again. The
+process aborts, or the heap is corrupted. Lerc checks a checksum over the
+blob first, so random damage does not get this far; a crafted blob does.
+
+--- a/src/LercLib/fpl_Compression.cpp
++++ b/src/LercLib/fpl_Compression.cpp
+@@ -45,6 +45,7 @@
+     {
+       if (*output)
+         free(*output);
++      *output = nullptr;  // the caller frees it too
+ 
+       return 0;
+     }

@@ -1103,6 +1103,7 @@ build_lerc() {
     echo "==> lerc $v"
     local src
     src=$(fetch_tar lerc "$v" "https://github.com/Esri/lerc/archive/refs/tags/v$v.tar.gz")
+    apply_patches lerc "$src"
     # Build with -O3 + LTO into a per-lib cache subdir the setup.py
     # probe (`_OC_USER_CACHE/lerc`) will pick up, or into
     # OPENCODECS_LIBS_PREFIX when that names an install root, like the

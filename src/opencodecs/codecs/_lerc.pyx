@@ -285,7 +285,10 @@ def _outer_decompress(data):
         return bytes(get_codec('zstd').decode(bytes(data)))
     if len(head) >= 2 and head[0] == 0x78 and (head[0] * 256 + head[1]) % 31 == 0:
         import zlib
-        return zlib.decompress(bytes(data))
+        try:
+            return zlib.decompress(bytes(data))
+        except zlib.error as e:
+            raise LercError(f"lerc: damaged zlib wrapper: {e}") from None
     return data
 
 
