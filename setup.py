@@ -159,7 +159,9 @@ def _cache_build(stems, *subdirs: str) -> dict:
     """
     for sub in subdirs:
         libdir = _user_cache() / sub / "lib"
-        files = [_find_lib(stem, [libdir]) for stem in stems]
+        # LERC is built static there (see build_codec_libs.sh).
+        files = [_find_lib(stem, [libdir]) or next(libdir.glob(f"lib{stem}.a"), None)
+                 for stem in stems]
         if all(files):
             return _link_files(*files, rpath=True)
     return {"libraries": list(stems), "extra_link_args": []}
@@ -1646,8 +1648,11 @@ extensions = [
         extra_link_args=_cache_rpath("brunsli"),
         language="c",
     ),
-    # SPERR (wavelet-based error-bounded lossy compressor): system
-    # libSPERR, or per-user cache when built via bench/build_codec_libs.sh.
+    # SPERR (wavelet-based error-bounded lossy compressor), as
+    # bench/build_codec_libs.sh builds it: a static library with hidden
+    # symbols and link-time optimization (hence -flto), except on Windows.
+    # Any other libSPERR on the search path works too, but a shared one is
+    # not safe next to another package's on macOS; see the build script.
     Extension(
         name="opencodecs.codecs._sperr",
         sources=["src/opencodecs/codecs/_sperr.pyx"],
@@ -1659,7 +1664,7 @@ extensions = [
         library_dirs=_lib_dirs_for_probes(),
         libraries=["SPERR"],
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
-        extra_link_args=_cache_rpath("sperr"),
+        extra_link_args=_cache_rpath("sperr") + ([] if _WINDOWS else ["-flto"]),
         language="c++",
     ),
     # ZFP (lossy floating-point compression): system libzfp. The
@@ -1690,8 +1695,10 @@ extensions = [
     # LERC (Esri Limited Error Raster Compression): per-user cache
     # build preferred (Homebrew's libLerc is built `-O2` portable and
     # measurably 15% slower than an `-O3 + LTO` rebuild; see
-    # bench/build_codec_libs.sh::build_lerc). Falls back to system
-    # liblerc when the cache copy isn't present.
+    # bench/build_codec_libs.sh::build_lerc). That one is static, with
+    # hidden symbols, which keeps it apart from another package's LERC on
+    # macOS; C++ is for linking it. Falls back to system liblerc when the
+    # cache copy isn't present.
     #
     # macOS link-order trap: sysconfig prepends `-L/opt/homebrew/lib`
     # AHEAD of our library_dirs, so `-lLerc` always resolves to
@@ -1708,7 +1715,7 @@ extensions = [
         library_dirs=_lib_dirs_for_probes(),
         **_cache_build(["Lerc"], "lerc"),
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
-        language="c",
+        language="c++",
     ),
     # Native .xz decode for the lzma codec: liblzma, built from source for
     # every wheel (bench/build_codec_libs.sh ``xz``). Python's lzma module

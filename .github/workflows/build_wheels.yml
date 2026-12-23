@@ -128,7 +128,7 @@ jobs:
             -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
           brew install --quiet \
             jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg \
-            brotli libdeflate liblerc libultrahdr \
+            brotli libdeflate libultrahdr \
             rust cmake ninja
           # libultrahdr comes from brew: 2.0.2 carries every fix we used
           # to patch in. SZ3 + pcodec + SPERR + brunsli aren't packaged
@@ -146,7 +146,7 @@ jobs:
           # zstd) 0.76x and HTJ2K decode 0.77x, all at parity from these
           # builds on the same Mac. They are left out of the brew install
           # so that no bundled brew dylib links a second copy.
-          bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
+          bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
 
       - name: Miniconda + codec libs (Windows)
         if: runner.os == 'Windows'

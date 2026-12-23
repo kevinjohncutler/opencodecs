@@ -1099,7 +1099,8 @@ CONFIG
 # ---- lerc (Esri Limited Error Raster Compression) ----------------------
 build_lerc() {
     local v="$(get_version lerc)"
-    is_built lerc "$v" && { echo "  lerc $v already built"; return; }
+    # "-static": a cache that holds the shared build of this version is stale.
+    is_built lerc "$v-static" && { echo "  lerc $v already built"; return; }
     echo "==> lerc $v"
     local src
     src=$(fetch_tar lerc "$v" "https://github.com/Esri/lerc/archive/refs/tags/v$v.tar.gz")
@@ -1110,6 +1111,13 @@ build_lerc() {
     # other own_prefix libraries (it used to go to the cache regardless).
     # Homebrew's libLerc is built -O2 portable and benches 15% slower on
     # decode.
+    #
+    # Static, with hidden symbols, for _lerc to link in. A shared libLerc
+    # exports the template members of its C++ class as weak symbols, and
+    # macOS lets every libLerc in the process share the first one loaded.
+    # Next to the LERC 4.0 of an older imagecodecs, this 4.x wrote damaged
+    # blobs or crashed. No LTO: its objects would tie the archive to one
+    # compiler. (The linker prefers a shared library left by an earlier build.)
     # ``set -u`` is on at script scope, so source defaults for any
     # var we may not have set yet.
     local prev_prefix="${CMAKE_INSTALL_PREFIX:-}"
@@ -1123,13 +1131,16 @@ build_lerc() {
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG" \
         -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
-        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON \
-        -DBUILD_SHARED_LIBS=ON \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
+        -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
+        -DBUILD_SHARED_LIBS=OFF \
         -DLERC_BUILD_TESTING=OFF \
         -DCMAKE_INSTALL_PREFIX="$lerc_prefix" \
         "$src" \
       && "${BUILD_TOOL[@]}" && "${INSTALL_TOOL[@]}" )
-    mark_built lerc "$v" "$lerc_prefix"
+    rm -f "$lerc_prefix"/lib*/libLerc*.dylib "$lerc_prefix"/lib*/libLerc.so*
+    mark_built lerc "$v-static" "$lerc_prefix"
 }
 
 # ---- zfp (lossy float compression) -------------------------------------
@@ -1185,7 +1196,8 @@ build_SZ3() {
 # ---- SPERR (wavelet-based scientific compressor) ----------------------
 build_SPERR() {
     local v="$(get_version SPERR)"
-    is_built SPERR "$v" && { echo "  SPERR $v already built"; return; }
+    # "-static": a cache that holds the shared build of this version is stale.
+    is_built SPERR "$v-static" && { echo "  SPERR $v already built"; return; }
     echo "==> SPERR $v"
     local src
     src=$(fetch_tar SPERR "$v" \
@@ -1244,13 +1256,24 @@ build_SPERR() {
                 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
             ;;
         *)
+            # Static, with hidden symbols, for _sperr to link in. A shared
+            # libSPERR exports the template members and vtables of its C++
+            # classes as weak symbols, and macOS lets every libSPERR in the
+            # process share the first one loaded. With the 0.8.4 of an older
+            # imagecodecs and this 0.8.5, whichever came second crashed.
+            # (These arguments follow CMAKE_COMMON's, so they win. The
+            # linker prefers a shared library left by an earlier build.)
             cmake_build "$src" \
                 -DBUILD_CLI_UTILITIES=OFF \
                 -DBUILD_UNIT_TESTS=OFF \
-                -DUSE_OMP=OFF
+                -DUSE_OMP=OFF \
+                -DBUILD_SHARED_LIBS=OFF \
+                -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
+                -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
+            rm -f "$PREFIX"/lib*/libSPERR*.dylib "$PREFIX"/lib*/libSPERR.so*
             ;;
     esac
-    mark_built SPERR "$v"
+    mark_built SPERR "$v-static"
 }
 
 # ---- CharLS (JPEG-LS reference impl) ----------------------------------

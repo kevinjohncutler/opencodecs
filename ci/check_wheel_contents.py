@@ -133,6 +133,18 @@ def codec_extensions_in_wheel(wheel_path: Path) -> set[str]:
     return found
 
 
+def shared_cxx_codecs(wheel_path: Path) -> list[str]:
+    """Shared LERC and SPERR libraries in a wheel for macOS or Linux.
+
+    They export weak C++ symbols, which macOS shares between all copies in a
+    process: next to another version, in imagecodecs for one, encoding wrote
+    damaged data or crashed. bench/build_codec_libs.sh builds both static.
+    """
+    with zipfile.ZipFile(wheel_path) as zf:
+        return [n for n in zf.namelist()
+                if Path(n).name.startswith(("libLerc", "libSPERR"))]
+
+
 def blosc2_plugin_loaders(wheel_path: Path) -> tuple[list[str], list[str]]:
     """The wheel's c-blosc2 binaries, and those that can load plugins.
 
@@ -177,6 +189,11 @@ def main(argv: list[str]) -> int:
               f"likely dropped a codec because its library prefix wasn't "
               f"on the search path. Check the build log for "
               f"'opencodecs: skipping extensions'.")
+        return 1
+    shared = shared_cxx_codecs(wheel)
+    if shared:
+        print(f"FAIL: {shared} must be linked into the extensions as static "
+              f"libraries, which bench/build_codec_libs.sh builds.")
         return 1
     blosc2, loaders = blosc2_plugin_loaders(wheel)
     if loaders or not blosc2:
