@@ -133,6 +133,21 @@ def codec_extensions_in_wheel(wheel_path: Path) -> set[str]:
     return found
 
 
+def blosc2_plugin_loaders(wheel_path: Path) -> tuple[list[str], list[str]]:
+    """The wheel's c-blosc2 binaries, and those that can load plugins.
+
+    c-blosc2 looks for a codec it does not contain by running an interpreter
+    that calls the plugin's print_libpath(), so a data file could choose code
+    to run. patches/c-blosc2 removes that; a c-blosc2 from anywhere else
+    still has the command in its strings.
+    """
+    with zipfile.ZipFile(wheel_path) as zf:
+        names = [n for n in zf.namelist()
+                 if "blosc2" in Path(n).name and
+                 (".so" in Path(n).name or n.endswith((".dylib", ".dll", ".pyd")))]
+        return names, [n for n in names if b"print_libpath" in zf.read(n)]
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(f"usage: {argv[0]} <wheel_path>", file=sys.stderr)
@@ -162,6 +177,12 @@ def main(argv: list[str]) -> int:
               f"likely dropped a codec because its library prefix wasn't "
               f"on the search path. Check the build log for "
               f"'opencodecs: skipping extensions'.")
+        return 1
+    blosc2, loaders = blosc2_plugin_loaders(wheel)
+    if loaders or not blosc2:
+        print(f"FAIL: c-blosc2 with its plugin loader: {loaders} (looked in "
+              f"{blosc2}). It has to come from bench/build_codec_libs.sh, "
+              f"which applies patches/c-blosc2.")
         return 1
     print("OK — every required codec present")
     return 0

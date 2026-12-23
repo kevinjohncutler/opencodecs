@@ -711,10 +711,17 @@ build_openjph() {
 # ---- c-blosc2 (depends on zstd, lz4) -----------------------------------
 build_c_blosc2() {
     local v="$(get_version c-blosc2)"
-    is_built c-blosc2 "$v" && { echo "  c-blosc2 $v already built"; return; }
+    # The marker names the patch below, so that an install from before it is
+    # built again.
+    local built="$v without dynamic plugins"
+    is_built c-blosc2 "$built" && { echo "  c-blosc2 $v already built"; return; }
     echo "==> c-blosc2 $v"
     local src
     src=$(fetch_tar c-blosc2 "$v" "https://github.com/Blosc/c-blosc2/archive/refs/tags/v$v.tar.gz")
+    # Takes out the plugin loader, through which a chunk's header can make
+    # the library run code from the current directory.
+    # ci/check_wheel_contents.py checks that no wheel has it.
+    apply_patches c-blosc2 "$src"
     # Use the bundled zstd / lz4 sources instead of system libs. On Linux
     # the system libzstd.a ships as non-PIC, which breaks c-blosc2's
     # shared-library link with "relocation R_X86_64_PC32 against symbol
@@ -732,7 +739,7 @@ build_c_blosc2() {
         -DBUILD_EXAMPLES=OFF -DPREFER_EXTERNAL_ZSTD=OFF -DPREFER_EXTERNAL_LZ4=OFF \
         -DCMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP=ON \
         ${CLANG_CL_ARGS[@]+"${CLANG_CL_ARGS[@]}"}
-    mark_built c-blosc2 "$v"
+    mark_built c-blosc2 "$built"
 }
 
 # ---- libaom (slowest single build; AV1 encoder for libavif) ------------

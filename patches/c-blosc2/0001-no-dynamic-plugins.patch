@@ -1,0 +1,145 @@
+Remove the loader of dynamic plugins.
+
+A chunk header names its codec by number. For the numbers c-blosc2 knows by
+name only, decoding made the library open libblosc2_<name>, and failing that
+run an interpreter that imports blosc2_<name> to ask where the library is.
+Both searches include the current directory, so the bytes of a data file
+could choose code to run. load_lib() now finds nothing: such a chunk is an
+error. The plugins that are compiled in (ZFP, NDLZ, bytedelta, int_trunc,
+ndcell, and ndmean) do not go through it.
+
+There is no build option for this: BUILD_PLUGINS=OFF removes the compiled-in
+plugins as well.
+
+diff -ruN a/blosc/blosc-private.h b/blosc/blosc-private.h
+--- a/blosc/blosc-private.h
++++ b/blosc/blosc-private.h
+@@ -336,9 +336,6 @@
+ #ifndef PATH_MAX
+ #define PATH_MAX MAX_PATH
+ #endif
+-#define RTLD_LAZY   0x000
+-#define popen _popen
+-#define pclose _pclose
+ 
+ static struct {
+     long lasterror;
+@@ -348,18 +345,6 @@
+     0,
+     NULL
+ };
+-
+-static inline void *dlopen (const char *filename, int flags) {
+-  BLOSC_UNUSED_PARAM(flags);
+-  HINSTANCE hInst;
+-  hInst = LoadLibrary(filename);
+-  if (hInst==NULL) {
+-    var.lasterror = GetLastError();
+-    var.err_rutin = "dlopen";
+-  }
+-
+-  return hInst;
+-}
+ 
+ static inline void *dlsym(void *handle, const char *name) {
+   FARPROC fp;
+@@ -394,92 +379,14 @@
+ #include <dlfcn.h>
+ #endif
+ 
+-static inline bool blosc2_valid_plugin_name(const char *plugin_name) {
+-  if (plugin_name == NULL || plugin_name[0] == '\0') {
+-    return false;
+-  }
+-  for (const unsigned char *p = (const unsigned char *)plugin_name; *p != '\0'; ++p) {
+-    if (!isalnum(*p) && *p != '_') {
+-      return false;
+-    }
+-  }
+-  return true;
+-}
+-
+-
+-static inline int get_libpath(char *plugin_name, char *libpath, char *python_version) {
+-  BLOSC_TRACE_INFO("Trying to get plugin path with python%s\n", python_version);
+-  char python_cmd[PATH_MAX] = {0};
+-  if (!blosc2_valid_plugin_name(plugin_name)) {
+-    BLOSC_TRACE_ERROR("Invalid plugin name");
+-    return BLOSC2_ERROR_INVALID_PARAM;
+-  }
+-  int written = snprintf(python_cmd, sizeof(python_cmd),
+-                         "python%s -c \"import blosc2_%s; blosc2_%s.print_libpath()\"",
+-                         python_version, plugin_name, plugin_name);
+-  if (written < 0 || (size_t)written >= sizeof(python_cmd)) {
+-    BLOSC_TRACE_ERROR("Python command is too long");
+-    return BLOSC2_ERROR_FAILURE;
+-  }
+-  FILE *fp = popen(python_cmd, "r");
+-  if (fp == NULL) {
+-    BLOSC_TRACE_ERROR("Could not run python");
+-    return BLOSC2_ERROR_FAILURE;
+-  }
+-  if (fgets(libpath, PATH_MAX, fp) == NULL) {
+-    BLOSC_TRACE_ERROR("Could not read python output");
+-    pclose(fp);
+-    return BLOSC2_ERROR_FAILURE;
+-  }
+-  pclose(fp);
+-
+-  return BLOSC2_ERROR_SUCCESS;
+-}
+-
++/* This build has no dynamic plugins.  The codecs, filters, and tuner that
++   c-blosc2 knows by name only (grok, openzl, btune, and others) stay
++   unavailable, so decoding a chunk that names one fails. */
+ static inline void* load_lib(char *plugin_name, char *libpath) {
+-  if (!blosc2_valid_plugin_name(plugin_name)) {
+-    BLOSC_TRACE_ERROR("Invalid plugin name");
+-    return NULL;
+-  }
+-    // Attempt to directly load the library by name
+-#if defined(_WIN32)
+-    // Windows dynamic library (DLL) format
+-    snprintf(libpath, PATH_MAX, "blosc2_%s.dll", plugin_name);
+-#else
+-    // Unix/Linux/Mac OS dynamic library (.so) format
+-    snprintf(libpath, PATH_MAX, "libblosc2_%s.so", plugin_name);
+-#endif
+-    void* loaded_lib = dlopen(libpath, RTLD_LAZY);
+-    if (loaded_lib != NULL) {
+-        BLOSC_TRACE_INFO("Successfully loaded %s directly\n", libpath);
+-        return loaded_lib;
+-    } else {
+-#if defined(_WIN32)
+-        BLOSC_TRACE_INFO("Failed to load %s directly, error: %lu\n", libpath, GetLastError());
+-#else
+-        BLOSC_TRACE_INFO("Failed to load %s directly, error: %s\n", libpath, dlerror());
+-#endif
+-    }
+-    // If direct loading fails, fallback to using Python to find the library path
+-    if (get_libpath(plugin_name, libpath, "") < 0 && get_libpath(plugin_name, libpath, "3") < 0) {
+-        BLOSC_TRACE_ERROR("Problems when running python or python3 for getting plugin path");
+-        return NULL;
+-    }
+-
+-    if (strlen(libpath) == 0) {
+-        BLOSC_TRACE_ERROR("Could not find plugin libpath");
+-        return NULL;
+-    }
+-
+-    // Try to load the library again with the path from Python
+-    loaded_lib = dlopen(libpath, RTLD_LAZY);
+-    if (loaded_lib == NULL) {
+-        BLOSC_TRACE_ERROR("Attempt to load plugin in path '%s' failed with error: %s", libpath, dlerror());
+-    } else {
+-        BLOSC_TRACE_INFO("Successfully loaded library with Python path: %s\n", libpath);
+-    }
+-
+-    return loaded_lib;
++  BLOSC_UNUSED_PARAM(plugin_name);
++  BLOSC_UNUSED_PARAM(libpath);
++  BLOSC_TRACE_ERROR("Plugin `%s` is not compiled in, and this build loads none", plugin_name);
++  return NULL;
+ }
+ 
+ 
