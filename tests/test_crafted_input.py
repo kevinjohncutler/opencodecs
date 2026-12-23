@@ -139,3 +139,21 @@ def test_transcode_keeps_a_component_that_no_scan_holds():
                 got = _jpeg.decode(transcode(j, crop=(8, 16, 24, 24), **kw))
                 assert np.array_equal(got, want[8:32, 16:40]), kw
     """)
+
+
+def test_transcode_checks_the_crop_size_before_narrowing_it():
+    # 2**35 + 128 is 128 in 32 bits, and so is its block count.
+    _jpeg_child("""
+        big = 2**35 + 128 if ctypes.sizeof(ctypes.c_long) == 8 else 2**31 - 1
+        for j in (jpeg(64, 64, 1), jpeg(64, 64)):
+            for crop in ((0, 0, big, 64), (0, 0, 64, big), (0, 0, 65504, 65535),
+                         (big // 128 * 128, 0, big, big)):
+                refuses(JpegError, transcode, j, crop=crop, numthreads=1,
+                        match="Maximum supported image dimension")
+        # Far past the image, a crop is mid-gray wherever it starts.
+        far = 2 ** (8 * ctypes.sizeof(ctypes.c_long) - 1) - 16
+        for crop in ((far, 0, 16, 32), (0, far, 16, 32), (far, far, 16, 32),
+                     (64, 0, 16, 32)):
+            a = _jpeg.decode(transcode(jpeg(64, 64, 1), crop=crop))
+            assert a.shape == (16, 32) and (a == 128).all(), crop
+    """)

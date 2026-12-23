@@ -19,6 +19,7 @@
 #include "oc_jpegtran.h"
 #include "oc_sync.h"
 
+#include <limits.h>
 #include <setjmp.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -513,6 +514,9 @@ static int oc_layout(oc_jt *ctx, char *msg)
         return oc_fail(msg, "tile height is not a multiple of the MCU "
                             "height, or the last row is taller than the "
                             "others");
+    if (cols - 1 > (LONG_MAX - ctx->lw) / ctx->tw ||
+        rows - 1 > (LONG_MAX - ctx->lh) / ctx->th)
+        return oc_fail(msg, "the tile grid is too large");
     ctx->grid_w = (long)(cols - 1) * ctx->tw + ctx->lw;
     ctx->grid_h = (long)(rows - 1) * ctx->th + ctx->lh;
 
@@ -534,6 +538,12 @@ static int oc_layout(oc_jt *ctx, char *msg)
         if (ctx->out_h <= 0 || ctx->out_w <= 0)
             return oc_fail(msg, "the crop starts past the tile grid and "
                                 "extends to its end");
+        /* Any window wholly past the grid is the same mid-gray: start it
+         * at the first MCU past the grid, so top + out_h fits a long. */
+        if (ctx->top > ctx->grid_h)
+            ctx->top = oc_ceil_div(ctx->grid_h, mh) * mh;
+        if (ctx->left > ctx->grid_w)
+            ctx->left = oc_ceil_div(ctx->grid_w, mw) * mw;
     }
     return OC_JT_OK;
 }
@@ -890,6 +900,11 @@ int oc_jt_open(const oc_jt_input *input, const oc_jt_options *options,
         oc_jt_close(ctx);
         return rc;
     }
+    /* libjpeg checks this too, but only after the size was narrowed to its
+     * 32-bit JDIMENSION, which a larger crop can pass. */
+    if (ctx->out_w > JPEG_MAX_DIMENSION || ctx->out_h > JPEG_MAX_DIMENSION)
+        ERREXIT1(&ctx->ref, JERR_IMAGE_TOO_BIG,
+                 (unsigned int)JPEG_MAX_DIMENSION);
     ctx->dst_ncomp = ctx->ncomp;
     if (ctx->opt.grayscale && ctx->ncomp != 1) {
         if (ctx->ncomp != 3 || ctx->colorspace != JCS_YCbCr ||
