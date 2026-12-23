@@ -232,6 +232,7 @@ class TiffPyramidReader(PyramidReader):
             out_shape = (out_h, out_w, page.samples_per_pixel)
         if out_h == 0 or out_w == 0:
             return np.empty(out_shape, dtype=page.dtype)
+        page._check_claims()
         out = np.empty(out_shape, dtype=page.dtype)
 
         self._fill_segments(page, out, y0, y1, x0, x1)

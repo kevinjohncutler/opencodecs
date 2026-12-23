@@ -28,6 +28,12 @@ from typing import Any, Callable, Iterator
 
 import numpy as np
 
+from .core.damaged import damaged
+from .core.limits import (
+    RATIO_DEFLATE, RATIO_EER, RATIO_LZW, RATIO_PACKBITS, RATIO_STORED,
+    RATIO_ZSTD, UNCHECKED_BYTES, check_decoded_shape,
+)
+
 from .core.codec import Codec, Reader
 from .core.parallel import resolve_workers, run_batched
 from .core.pipeline import native_workers
@@ -270,6 +276,7 @@ class TiffPage:
     For raw tag access, see ``page.tags`` (dict by tag ID).
     """
 
+    @damaged("TIFF", also=(TypeError,))
     def __init__(self, stream: "TiffStream", index: int, tags: dict):
         self._stream = stream
         self.index = int(index)
@@ -432,6 +439,31 @@ class TiffPage:
 
     # ----- decode -----
 
+    def _check_claims(self) -> None:
+        """Refuse a page whose tags cannot describe an image.
+
+        Runs before anything is allocated or looped over on their word.
+        """
+        planes = self.samples_per_pixel if self.planar_config == 2 else 1
+        need = self.tiles_x * self.tiles_y * planes
+        have = min(len(self.offsets), len(self.byte_counts))
+        if need > have:
+            raise ValueError(
+                f"TIFF: tile index {have} out of range: {self.height} x "
+                f"{self.width} x {self.samples_per_pixel} in pieces of "
+                f"{self.tile_height} x {self.tile_width} needs {need}, "
+                f"have {len(self.offsets)} offsets and "
+                f"{len(self.byte_counts)} byte counts")
+        if (self.height * self.width * self.samples_per_pixel
+                * self.dtype.itemsize) > UNCHECKED_BYTES:
+            counts = self.byte_counts
+            buf = getattr(self._stream._read, "_buf", None)
+            if buf is not None:
+                counts = [min(c, len(buf)) for c in counts]
+            check_decoded_shape(
+                self.shape, self.dtype.itemsize, "TIFF", sum(counts),
+                _EXPANSION.get(self.compression))
+
     def _expected_uncompressed_bytes(self) -> int:
         """Bytes one decompressed tile/strip should produce.
 
@@ -578,6 +610,7 @@ class TiffPage:
             f"Use tifffile via the existing tiff_reader.py wrapper."
         )
 
+    @damaged("TIFF", also=(TypeError,))
     def _decode_eer_segment(self, raw) -> np.ndarray:
         """Decode one EER (Electron Event Representation) frame.
 
@@ -814,6 +847,12 @@ class TiffPage:
           * byte order matches host (otherwise need byteswap)
         """
         view = out.view(np.uint8).reshape(-1)
+        total = sum(self.byte_counts)
+        if total < view.nbytes:
+            # The rest of ``out`` would stay as the allocator left it.
+            raise ValueError(
+                f"TIFF: damaged file: strips hold {total} bytes and the "
+                f"image takes {view.nbytes}")
         # A local file with its strips end to end (what nearly every writer
         # produces) is read straight into the output; core.io.read_file_into
         # chooses how (parallel positioned reads, or a copy from this
@@ -963,6 +1002,7 @@ class TiffPage:
             raise ValueError(
                 f"out must be a C-contiguous {self.dtype} array of shape "
                 f"{tuple(self.shape)}, got {out.dtype} {tuple(out.shape)}")
+        self._check_claims()
         is_byte_stream = self.compression in (
             CMP_NONE, CMP_DEFLATE, CMP_ADOBE_DEFLATE,
             CMP_ZSTD, CMP_PACKBITS, CMP_LZW,
@@ -1122,6 +1162,21 @@ class TiffPage:
             read_lock = threading.Lock()
         run_batched(lambda t: _do_segment(*t), tasks, workers, name="tiff")
         return out
+
+
+# The most output one byte of a segment can stand for (core.limits). The
+# image codecs are not listed: each checks its own.
+_EXPANSION = {
+    CMP_NONE: RATIO_STORED,
+    CMP_PACKBITS: RATIO_PACKBITS,
+    CMP_LZW: RATIO_LZW,
+    CMP_DEFLATE: RATIO_DEFLATE * 8,
+    CMP_ADOBE_DEFLATE: RATIO_DEFLATE * 8,
+    CMP_ZSTD: RATIO_ZSTD * 8,
+    CMP_EER_V0: RATIO_EER,
+    CMP_EER_V1: RATIO_EER,
+    CMP_EER_V2: RATIO_EER,
+}
 
 
 _COMPRESSION_NAMES = {
@@ -1349,6 +1404,8 @@ class TiffStream(Reader):
         if any(tuple(p.shape) != tuple(first.shape) or p.dtype != first.dtype
                for p in pages):
             return np.stack([p.asarray(numthreads=nt) for p in pages], axis=0)
+        check_decoded_shape((len(pages), *first.shape), first.dtype.itemsize,
+                            "TIFF")
         out = np.empty((len(pages),) + tuple(first.shape), dtype=first.dtype)
         if self._read_stored_stack_into(pages, out, nt):
             return out

@@ -421,3 +421,148 @@ def test_jpeg_merge_of_tiles_another_thread_is_editing():
             t.join()
         assert merge([bytes(x) for x in tiles], tiles=(2, 1)) == whole
     """)
+
+# ---------------------------------------------------------------------------
+# Headers that claim more than the file holds
+# ---------------------------------------------------------------------------
+
+_CLAIMS = """
+import io, json, os, pathlib, tempfile, tracemalloc, zlib
+import opencodecs as oc
+
+tracemalloc.start()
+
+def cheap(f, *args, match="", exc=(ValueError, RuntimeError), **kwargs):
+    \"\"\"f refuses its input, and does so before allocating the claim.\"\"\"
+    tracemalloc.reset_peak()
+    before = tracemalloc.get_traced_memory()[0]
+    refuses(exc, f, *args, match=match, **kwargs)
+    peak = tracemalloc.get_traced_memory()[1] - before
+    assert peak < 70 << 20, f"{peak >> 20} MiB for {str(args)[:60]}"
+"""
+
+
+def _claims_child(body):
+    _child(body, _PRELUDE + _CLAIMS)
+
+
+# ---------------------------------------------------------------------------
+# File parsers written in Python
+# ---------------------------------------------------------------------------
+
+_TIFF = """
+def tiff(entries, *, big=False, bo="<", tail=b"", next_ifd=0, count=None):
+    \"\"\"One IFD with (tag, type, count, value bytes) entries.\"\"\"
+    head = b"II" if bo == "<" else b"MM"
+    if big:
+        out = head + struct.pack(bo + "HHHQ", 43, 8, 0, 16)
+        out += struct.pack(bo + "Q", len(entries) if count is None else count)
+        for tag, kind, n, value in entries:
+            out += struct.pack(bo + "HHQ", tag, kind, n) + value.ljust(8, b"\\0")
+        return out + struct.pack(bo + "Q", next_ifd) + tail
+    out = head + struct.pack(bo + "HI", 42, 8) + struct.pack(bo + "H", len(entries))
+    for tag, kind, n, value in entries:
+        out += struct.pack(bo + "HHI", tag, kind, n) + value.ljust(4, b"\\0")
+    return out + struct.pack(bo + "I", next_ifd) + tail
+
+def page(h, w, *, rows=None, compression=1, offset=200, nbytes=64, **changed):
+    short, long = (lambda v: struct.pack("<H", v)), (lambda v: struct.pack("<I", v))
+    e = {256: (4, 1, long(w)), 257: (4, 1, long(h)), 258: (3, 1, short(8)),
+         259: (3, 1, short(compression)), 262: (3, 1, short(1)), 273: (4, 1, long(offset)),
+         277: (3, 1, short(1)), 278: (4, 1, long(rows or h)), 279: (4, 1, long(nbytes))}
+    e.update({int(k[1:]): v for k, v in changed.items()})
+    return [(t, *v) for t, v in sorted(e.items()) if v is not None]
+
+def both(f, data, *args, **kwargs):
+    \"\"\"f on the bytes and on a file holding them.\"\"\"
+    f(oc.read, data, *args, format="tiff", **kwargs)
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "x.tif")
+        pathlib.Path(p).write_bytes(data)
+        f(oc.read, p, *args, format="tiff", **kwargs)
+"""
+
+
+def _tiff_child(body):
+    _need("_tiff")
+    _child(body, _PRELUDE + _CLAIMS + _TIFF)
+
+
+def test_bigtiff_offsets_near_the_end_of_64_bits():
+    # offset + 8 and count * 20 wrapped back into the file's range.
+    _tiff_child("""
+        good = tiff([(t, k, n, v) for t, k, n, v in page(8, 8)], big=True, tail=bytes(300))
+        assert oc.read(good, format="tiff").shape == (8, 8)
+        for off in (2**64 - 1, 2**64 - 7, 2**64 - 8, 2**63, 2**63 - 4, len(good) - 3):
+            bad = bytearray(good)
+            bad[8:16] = struct.pack("<Q", off)
+            both(refuses2, bytes(bad))
+            bad = bytearray(good)
+            i = 24 + 9 * 20
+            bad[i:i + 8] = struct.pack("<Q", off)
+            both(refuses2, bytes(bad))
+        for n in (2**64 - 1, 2**64 // 20 + 1, 2**63 // 20 + 1, 2**60, 2**64 - 2**60):
+            bad = bytearray(good)
+            bad[16:24] = struct.pack("<Q", n)
+            both(refuses2, bytes(bad))
+    """.replace("both(refuses2, bytes(bad))", "both(lambda f, *a, **k: refuses((ValueError, RuntimeError), f, *a, **k), bytes(bad))"))
+
+
+def test_tiff_ifd_chain_may_go_backward_but_not_around():
+    # An editor that rewrites a page puts its IFD at the end of the file, so
+    # the next one is before it. That read from a file object and not from
+    # bytes; a loop must end either way.
+    _tiff_child("""
+        first = tiff(page(8, 8, offset=600), tail=b"")
+        second_at = 300
+        data = bytearray(first.ljust(second_at, b"\\0") + first[8:])
+        data = bytearray(bytes(data).ljust(600, b"\\0") + bytes(range(64)))
+        n = 8 + 2 + 9 * 12
+        def link(header, a, b):
+            d = bytearray(data)
+            d[4:8] = struct.pack("<I", header)
+            d[n:n + 4] = struct.pack("<I", a)
+            d[n + 292:n + 296] = struct.pack("<I", b)
+            return bytes(d)
+        for d in (link(8, 300, 0), link(300, 0, 8)):
+            with oc.open(d, format="tiff") as r:
+                assert r.n_frames == 2 and r[1].shape == (8, 8)
+        for d in (link(8, 8, 0), link(8, 300, 8), link(300, 300, 8), link(8, 300, 300)):
+            both(lambda f, *a, **k: refuses((ValueError, RuntimeError), f, *a, match="cyclic", **k), d)
+    """)
+
+
+def test_tiff_tags_that_describe_no_image():
+    _tiff_child("""
+        pixels = bytes(300)
+        assert oc.read(tiff(page(8, 8), tail=pixels), format="tiff").shape == (8, 8)
+        cases = [
+            page(2**32 - 1, 2**32 - 1, rows=1),              # 2**32 strips to visit
+            page(2**31, 2**31),                             # one strip of 4 EiB
+            page(2**31, 1, rows=1, compression=8),
+            page(8, 8, t278=(4, 1, struct.pack("<I", 0))),    # no rows in a strip
+            page(8, 8, t278=(4, 0, b"")), page(8, 8, t256=(4, 0, b"")),
+            page(8, 8, t258=(3, 0, b"")), page(8, 8, t259=(3, 5, b"")),
+            page(8, 8, t256=(5, 1, struct.pack("<I", 100))),  # a rational width
+            page(8, 8, t279=None), page(8, 8, t273=None),
+            page(8, 8, t322=(4, 1, b""), t323=(4, 1, b"")),
+        ]
+        for entries in cases:
+            both(cheap, tiff(entries, tail=pixels))
+
+        # Strips of 40 bytes for an image of 64 left the rest of the array
+        # as the allocator returned it.
+        both(cheap, tiff(page(8, 8, nbytes=40), tail=pixels))
+
+        # A tag with no values is absent. For a RATIONAL, the parser took
+        # the first item of an empty list, unchecked, and crashed.
+        for kind in range(1, 20):
+            d = tiff(page(8, 8, t282=(kind, 0, b"")), tail=pixels)
+            assert oc.read(d, format="tiff").shape == (8, 8)
+
+        # offset + count wrapped, and memory before the buffer was copied.
+        off, n = struct.pack("<Q", 2**64 - 1000), struct.pack("<Q", 1064)
+        wide = [(t, 16, 1, off) if t == 273 else (t, 16, 1, n) if t == 279 else (t, *v)
+                for t, *v in page(38, 28)]
+        both(cheap, tiff(wide, big=True, tail=pixels))
+    """)

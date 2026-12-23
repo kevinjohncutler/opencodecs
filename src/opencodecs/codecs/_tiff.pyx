@@ -31,6 +31,7 @@ BigTIFF are read into ``uint64`` regardless of the underlying width;
 upper bits are 0 for classic TIFF.
 """
 
+cimport cython
 from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AsString
 from cpython.mem cimport PyMem_Malloc, PyMem_Realloc, PyMem_Free
 from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t, int8_t, int16_t, int32_t, int64_t
@@ -152,6 +153,7 @@ class TiffError(RuntimeError):
 # ---------------------------------------------------------------------------
 
 
+@cython.boundscheck(True)
 def parse_header(read_at):
     """Parse a TIFF header via a ``read_at(offset, n) -> bytes`` callable.
 
@@ -195,6 +197,7 @@ def parse_header(read_at):
 # ---------------------------------------------------------------------------
 
 
+@cython.boundscheck(True)
 def _read_value(byte_order, ifd_data, entry_offset, is_bigtiff):
     """Read one IFD entry. Returns (tag, type, count, value_or_offset).
 
@@ -213,17 +216,24 @@ def _read_value(byte_order, ifd_data, entry_offset, is_bigtiff):
     return int(tag), int(dtype), int(count), value_bytes
 
 
+@cython.boundscheck(True)
 def _resolve_value(read_at, byte_order, is_bigtiff, dtype, count, value_bytes):
     """Resolve an IFD entry's payload.
 
     If the data fits in the inline 4 (classic) or 8 (BigTIFF) bytes,
     decode in place. Otherwise treat ``value_bytes`` as an offset and
     read ``count * size_of(dtype)`` bytes from there.
+
+    Bounds checks are on in these functions: without them Cython does not
+    check the index of a list or tuple either, and their lengths come from
+    the file.
     """
     if dtype < 1 or dtype >= 20:
         return None  # unknown type; skip
     item_size = _TYPE_SIZE[dtype]
     if item_size == 0:
+        return None
+    if count == 0:
         return None
     total = count * item_size
     inline_cap = 8 if is_bigtiff else 4
@@ -295,6 +305,7 @@ def _resolve_value(read_at, byte_order, is_bigtiff, dtype, count, value_bytes):
     return None
 
 
+@cython.boundscheck(True)
 def parse_ifd(read_at, byte_order, is_bigtiff, ifd_offset):
     """Read one IFD at ``ifd_offset``. Returns (tags_dict, next_ifd_offset).
 
@@ -419,7 +430,11 @@ def parse_ifd_chain(read_at):
     cdef Py_ssize_t next_size
     cdef uint64_t cur
     cdef uint64_t n_entries_64
-    cdef uint32_t n_entries_32
+    cdef uint64_t room
+    # Brent's cycle detection: compare with the offset at a checkpoint that
+    # moves ahead in powers of two.
+    cdef uint64_t checkpoint = 0
+    cdef Py_ssize_t next_checkpoint = 1
     cdef Py_ssize_t skip
     cdef uint64_t next_off
     cdef Py_ssize_t MAX_IFDS = 1 << 24   # 16 M IFDs is plenty
@@ -461,8 +476,16 @@ def parse_ifd_chain(read_at):
                 raise MemoryError()
             try:
                 while cur != 0:
-                    if cur + count_size > <uint64_t>bufsize:
+                    # Subtractions throughout: a BigTIFF offset or count
+                    # near 2**64 wraps a sum back into range.
+                    if (cur > <uint64_t> bufsize
+                            or <uint64_t> bufsize - cur < <uint64_t> count_size):
                         raise TiffError("TIFF: short read on IFD entry count")
+                    if cur == checkpoint:
+                        raise TiffError(f"TIFF: cyclic IFD chain at offset {cur}")
+                    if n == next_checkpoint:
+                        checkpoint = cur
+                        next_checkpoint *= 2
                     if n >= MAX_IFDS:
                         raise TiffError(
                             f"TIFF: IFD chain too long (>{MAX_IFDS}) — "
@@ -480,24 +503,17 @@ def parse_ifd_chain(read_at):
 
                     if is_bigtiff:
                         n_entries_64 = _read_u64(buf + cur, big_endian)
-                        skip = count_size + <Py_ssize_t>(n_entries_64 * entry_size)
                     else:
-                        n_entries_32 = <uint32_t>_read_u16(buf + cur, big_endian)
-                        skip = count_size + <Py_ssize_t>(n_entries_32 * entry_size)
-                    if cur + skip + next_size > <uint64_t>bufsize:
+                        n_entries_64 = _read_u16(buf + cur, big_endian)
+                    room = <uint64_t> bufsize - cur - <uint64_t> count_size
+                    if (room < <uint64_t> next_size or n_entries_64
+                            > (room - <uint64_t> next_size) // <uint64_t> entry_size):
                         raise TiffError("TIFF: short read on next-IFD offset")
+                    skip = count_size + <Py_ssize_t>(n_entries_64 * entry_size)
                     if is_bigtiff:
                         next_off = _read_u64(buf + cur + skip, big_endian)
                     else:
                         next_off = <uint64_t>_read_u32(buf + cur + skip, big_endian)
-                    if next_off != 0 and next_off <= cur:
-                        # Cycle detection without a Python set: any
-                        # well-formed TIFF puts later IFDs at higher
-                        # offsets (TIFF spec requires it). A non-zero
-                        # backward jump is a cycle or attack.
-                        raise TiffError(
-                            f"TIFF: backward IFD jump from {cur} to {next_off}"
-                        )
                     cur = next_off
 
                 # Convert C array to Python list once at the end.
@@ -535,6 +551,7 @@ def parse_ifd_chain(read_at):
     return byte_order, is_bigtiff, out
 
 
+@cython.boundscheck(True)
 def copy_strips_from_buffer(
     const uint8_t[::1] src not None,
     uint8_t[::1] dst not None,
@@ -570,6 +587,8 @@ def copy_strips_from_buffer(
 
     if n_strips == 0:
         return
+    if len(byte_counts) < n_strips:
+        raise TiffError("TIFF: fewer strip byte counts than offsets")
 
     # Single pass: validate + detect end-to-end contiguity.
     first_off = <uint64_t> offsets[0]
@@ -577,7 +596,7 @@ def copy_strips_from_buffer(
     for i in range(n_strips):
         off = <uint64_t> offsets[i]
         nbytes = <uint64_t> byte_counts[i]
-        if off + nbytes > <uint64_t>srcsize:
+        if nbytes > <uint64_t> srcsize or off > <uint64_t> srcsize - nbytes:
             raise TiffError(
                 f"TIFF: strip {i} extends past end of buffer"
             )
