@@ -109,7 +109,7 @@ def _verify_chunk(raw, encoded, compressor):
         decoder = lambda data: data
     else:
         from ._omezarr import _run_decoder
-        decoder = lambda data: _run_decoder(compressor, {}, data)
+        decoder = lambda data: _run_decoder(compressor, {}, data, (compressor,))
     verify_with_decoder(raw, encoded, decoder, codec=f"zarr:{compressor}")
 
 

@@ -44,7 +44,7 @@ import urllib.error
 import urllib.request
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 
@@ -447,7 +447,20 @@ class _CallableStore:
 # v3 stores codecs as an ordered list ``[{"name": "<name>", "configuration": {...}}, ...]``.
 # We dispatch on the name; configuration is passed through.
 
-def _decompress_chunk(raw: bytes, codec_spec: dict | list | None) -> bytes:
+#: numcodecs' codecs that turn bytes or numbers into bytes or numbers. The
+#: codec's name comes from the file, and numcodecs' registry also holds
+#: ``pickle``, which runs whatever code a chunk contains, and loads any
+#: installed plugin by name. The rest need the caller's ``allow_codecs``.
+_DATA_CODECS = frozenset((
+    "adler32", "astype", "base64", "bitround", "blosc", "bz2", "crc32",
+    "crc32c", "delta", "fixedscaleoffset", "fletcher32", "gzip",
+    "jenkins_lookup3", "lz4", "lzma", "packbits", "pcodec", "quantize",
+    "shuffle", "zfpy", "zlib", "zstd",
+))
+
+
+def _decompress_chunk(raw: bytes, codec_spec: dict | list | None,
+                      allow_codecs=()) -> bytes:
     """Decompress a single chunk's bytes.
 
     ``codec_spec`` is the v2 compressor dict (``{"id": ...}``) or the
@@ -485,14 +498,14 @@ def _decompress_chunk(raw: bytes, codec_spec: dict | list | None) -> bytes:
         if name == "crc32c":
             raw = strip_crc32c(raw)
             continue
-        raw = _run_decoder(name, cfg, raw)
+        raw = _run_decoder(name, cfg, raw, allow_codecs)
     return raw
 
 
 _DECODER_CACHE: dict[str, Any] = {}
 
 
-def _run_decoder(name: str, cfg: dict, data: bytes) -> bytes:
+def _run_decoder(name: str, cfg: dict, data: bytes, allow_codecs=()) -> bytes:
     """Decode one codec step. Prefers opencodecs native; falls back
     to numcodecs."""
     # opencodecs native codecs we have:
@@ -534,7 +547,22 @@ def _run_decoder(name: str, cfg: dict, data: bytes) -> bytes:
         import gzip
         return gzip.decompress(bytes(data))
 
-    # Fallback: numcodecs. Robust but slower than our native path.
+    # Fallback: numcodecs. Robust but slower than our native path. A v3
+    # configuration may carry an "id" of its own, and that is the one
+    # numcodecs would run, so it is the one to check.
+    return bytes(_run_filter({**cfg, "id": name} if "id" not in cfg else cfg,
+                             data, allow_codecs))
+
+
+def _run_filter(cfg: dict, data, allow_codecs=()):
+    """Decode through numcodecs, for what we have no native path for."""
+    name = cfg.get("id")
+    if not isinstance(name, str) or (
+            name not in _DATA_CODECS and name not in allow_codecs):
+        raise ValueError(
+            f"OmeZarrArray: the array names the codec {name!r}, which is not "
+            f"one this reader runs by itself; if you trust the array and the "
+            f"codec, pass allow_codecs=({name!r},)")
     nc = _DECODER_CACHE.get("__numcodecs__")
     if nc is None:
         try:
@@ -546,9 +574,7 @@ def _run_decoder(name: str, cfg: dict, data: bytes) -> bytes:
                 f"OmeZarrArray: codec {name!r} not implemented natively "
                 f"and numcodecs is unavailable for fallback"
             ) from e
-    codec_cls = nc.get_codec({**cfg, "id": name}) if "id" not in cfg \
-        else nc.get_codec(cfg)
-    return bytes(codec_cls.decode(data))
+    return nc.get_codec(cfg).decode(data)
 
 
 # ---------------------------------------------------------------------------
@@ -580,7 +606,8 @@ class OmeZarrArray:
 
     def __init__(self, path: str | Path | None = None, *,
                  store: Any = None, num_workers: int | None = None,
-                 max_buffer_bytes: int = 64 << 20):
+                 max_buffer_bytes: int = 64 << 20,
+                 allow_codecs: Iterable[str] = ()):
         """Open a Zarr array.
 
         Parameters
@@ -593,7 +620,14 @@ class OmeZarrArray:
             ``__getitem__(key) -> bytes``. Use :class:`_HttpStore` for
             HTTP(S) backends or :class:`_CallableStore` to plug in
             S3 SDKs, fsspec, etc.
+        allow_codecs : iterable of str
+            numcodecs codecs the array may use besides the ones that only
+            transform bytes and numbers. The array names its codecs, and
+            one such as ``pickle`` runs code found in the chunks, so list
+            only what you need, for arrays you trust.
         """
+        self._allow_codecs = frozenset(
+            (allow_codecs,) if isinstance(allow_codecs, str) else allow_codecs)
         if (path is None) == (store is None):
             raise ValueError(
                 "OmeZarrArray: pass exactly one of path= or store="
@@ -645,6 +679,7 @@ class OmeZarrArray:
         cache_bytes: int = 32 * 1024 * 1024,
         timeout: float = 30.0,
         headers: dict[str, str] | None = None,
+        allow_codecs: Iterable[str] = (),
     ) -> "OmeZarrArray":
         """Open a Zarr array served over HTTP(S).
 
@@ -665,7 +700,7 @@ class OmeZarrArray:
             url, cache_bytes=cache_bytes, timeout=timeout,
             headers=headers,
         )
-        return cls(store=store)
+        return cls(store=store, allow_codecs=allow_codecs)
 
     # ----- metadata -----
 
@@ -745,6 +780,9 @@ class OmeZarrArray:
         self.shape = tuple(meta["shape"])
         self.chunks = tuple(meta["chunks"])
         self.dtype = np.dtype(meta["dtype"])
+        if self.dtype.hasobject:
+            raise ValueError(
+                "OmeZarrArray: an array of Python objects is not image data")
         self.fill_value = meta.get("fill_value", 0)
         self._codecs = meta.get("compressor")
         self._chunk_key_sep = meta.get("dimension_separator", ".")
@@ -774,7 +812,7 @@ class OmeZarrArray:
 
     def _decode_chunk(self, raw: bytes) -> np.ndarray:
         """Decompress + reshape into a chunk-shaped ndarray."""
-        decoded = _decompress_chunk(raw, self._codecs)
+        decoded = _decompress_chunk(raw, self._codecs, self._allow_codecs)
         # Interpret as our dtype + byte order.
         dt = self.dtype.newbyteorder(self._byte_order)
         arr = np.frombuffer(decoded, dtype=dt)
@@ -1543,7 +1581,7 @@ class OmeZarrPyramidDataset(PyramidReader):
     """
 
     def __init__(self, path: str | Path | None = None, *,
-                 store: Any = None):
+                 store: Any = None, allow_codecs: Iterable[str] = ()):
         """Open an OME-NGFF Zarr group.
 
         Parameters
@@ -1555,7 +1593,10 @@ class OmeZarrPyramidDataset(PyramidReader):
             group root (see :class:`_HttpStore`). Per-level arrays
             inherit the same store family (``_FsStore`` → per-level
             subdirs; ``_HttpStore`` → per-level sub-URLs).
+        allow_codecs : iterable of str
+            As for :class:`OmeZarrArray`.
         """
+        self._allow_codecs = allow_codecs
         if (path is None) == (store is None):
             raise ValueError(
                 "OmeZarrPyramidDataset: pass exactly one of path= or store="
@@ -1646,7 +1687,8 @@ class OmeZarrPyramidDataset(PyramidReader):
         rewrites ``key -> rel/key`` so each level looks like a
         standalone Zarr array."""
         if isinstance(self._store, _FsStore):
-            return OmeZarrArray(self._store.root / rel)
+            return OmeZarrArray(self._store.root / rel,
+                                allow_codecs=self._allow_codecs)
         if isinstance(self._store, _HttpStore):
             sub = _HttpStore(
                 self._store.base_url + "/" + rel.strip("/"),
@@ -1655,7 +1697,7 @@ class OmeZarrPyramidDataset(PyramidReader):
                 headers=self._store._headers,
                 opener=self._store._opener,
             )
-            return OmeZarrArray(store=sub)
+            return OmeZarrArray(store=sub, allow_codecs=self._allow_codecs)
         # Generic / user-provided: wrap with a prefix view
         parent = self._store
         prefix = rel.strip("/") + "/"
@@ -1671,7 +1713,8 @@ class OmeZarrPyramidDataset(PyramidReader):
                 return parent.read_range(prefix + key, offset, n)
             def size_of(_self, key):
                 return parent.size_of(prefix + key)
-        return OmeZarrArray(store=_PrefixView())
+        return OmeZarrArray(store=_PrefixView(),
+                            allow_codecs=self._allow_codecs)
 
     @classmethod
     def from_http(
@@ -1681,6 +1724,7 @@ class OmeZarrPyramidDataset(PyramidReader):
         cache_bytes: int = 32 * 1024 * 1024,
         timeout: float = 30.0,
         headers: dict[str, str] | None = None,
+        allow_codecs: Iterable[str] = (),
     ) -> "OmeZarrPyramidDataset":
         """Open an OME-NGFF pyramid served over HTTP(S).
 
@@ -1697,7 +1741,7 @@ class OmeZarrPyramidDataset(PyramidReader):
             url, cache_bytes=cache_bytes, timeout=timeout,
             headers=headers,
         )
-        return cls(store=store)
+        return cls(store=store, allow_codecs=allow_codecs)
 
     # ----- ABC contract -----
 
