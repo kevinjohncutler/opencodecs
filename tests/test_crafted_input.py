@@ -1,0 +1,104 @@
+"""Crafted and damaged input to opencodecs' own native code.
+
+Each case once crashed the interpreter, read or wrote outside a buffer,
+or returned memory nobody had written. A crash would take pytest with it,
+so each test runs its code in a child process, which must reach its end.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+_PRELUDE = '''
+import ctypes, mmap, struct
+import numpy as np
+
+def refuses(exc, f, *args, match="", **kwargs):
+    """f must raise exc."""
+    try:
+        f(*args, **kwargs)
+    except exc as e:
+        assert match in str(e), e
+        return
+    raise SystemExit(f"{f} accepted {str(args)[:80]} {kwargs}")
+
+_keep = []
+
+def guarded(data):
+    """data placed right before a page with no access rights."""
+    page = mmap.PAGESIZE
+    n = -(-len(data) // page) * page
+    m = mmap.mmap(-1, n + page)
+    base = ctypes.addressof(ctypes.c_char.from_buffer(m))
+    libc = ctypes.CDLL(None)
+    libc.mprotect.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+    assert libc.mprotect(base + n, page, 0) == 0
+    m[n - len(data):n] = data
+    _keep.append(m)
+    return memoryview(m)[n - len(data):n]
+'''
+
+_JPEG = '''
+from opencodecs.codecs import _jpeg
+from opencodecs.codecs._jpeg import JpegError
+from opencodecs.codecs._jpegtran import merge, transcode
+
+def jpeg(h, w, channels=3):
+    y, x = np.mgrid[:h, :w]
+    a = ((x * 5 + y * 3) % 256).astype(np.uint8)
+    return _jpeg.encode(a if channels == 1 else np.stack([a, a[::-1], a.T[:h, :w] if h == w else a], -1), level=80)
+
+def split(j):
+    """The marker segments through SOS, and the rest."""
+    i, segs = 2, []
+    while True:
+        n = 2 + struct.unpack(">H", j[i + 2:i + 4])[0]
+        segs.append(bytearray(j[i:i + n]))
+        i += n
+        if segs[-1][1] == 0xDA:
+            return segs, j[i:]
+
+def join(segs, rest):
+    return b"\\xff\\xd8" + b"".join(map(bytes, segs)) + rest
+
+def sof(segs):
+    return next(s for s in segs if s[1] == 0xC0)
+'''
+
+
+def _child(body, prelude=_PRELUDE):
+    code = prelude + textwrap.dedent(body) + "\nprint('SURVIVED')\n"
+    r = subprocess.run([sys.executable, "-c", code],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and r.stdout.endswith("SURVIVED\n"), (
+        r.returncode, r.stdout[-500:], r.stderr[-2000:])
+
+
+needs_guard_page = pytest.mark.skipif(os.name == "nt",
+                                      reason="needs mprotect for a guard page")
+
+
+def _need(ext):
+    pytest.importorskip(f"opencodecs.codecs.{ext}")
+
+
+def _jpeg_child(body):
+    _need("_jpegtran")
+    _need("_jpeg")
+    _child(body, _PRELUDE + _JPEG)
+
+
+def test_transcode_checks_the_quantization_table_number():
+    # libjpeg has four tables; the SOF names one with a byte.
+    _jpeg_child("""
+        segs, rest = split(jpeg(32, 32))
+        for q in range(4, 256):
+            sof(segs)[12] = q
+            refuses(JpegError, transcode, join(segs, rest), numthreads=1,
+                    match="Quantization table")
+    """)

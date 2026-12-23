@@ -860,11 +860,15 @@ int oc_jt_open(const oc_jt_input *input, const oc_jt_options *options,
                        ctx->ref.comps_in_scan == ctx->ncomp;
     for (c = 0; c < ctx->ncomp; c++) {
         jpeg_component_info *ci = &ctx->ref.comp_info[c];
-        JQUANT_TBL *q = ctx->ref.quant_tbl_ptrs[ci->quant_tbl_no];
+        /* The SOF's table number is any byte; libjpeg checks it only when
+         * a scan starts. */
+        int qno = ci->quant_tbl_no;
+        JQUANT_TBL *q = qno >= 0 && qno < NUM_QUANT_TBLS
+                      ? ctx->ref.quant_tbl_ptrs[qno] : NULL;
         ctx->hs[c] = ci->h_samp_factor;
         ctx->vs[c] = ci->v_samp_factor;
         if (q == NULL)          /* libjpeg's own error, as a JpegError */
-            ERREXIT1(&ctx->ref, JERR_NO_QUANT_TABLE, ci->quant_tbl_no);
+            ERREXIT1(&ctx->ref, JERR_NO_QUANT_TABLE, qno);
         memcpy(ctx->qt[c], q->quantval, sizeof(ctx->qt[c]));
     }
     rc = oc_layout(ctx, msg);
