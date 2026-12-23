@@ -94,8 +94,13 @@ def decode_raw(data, *, int nelements):
         raise PlioError("plio decode: opcode count mismatch after byteswap")
     cdef cnp.ndarray native_arr = np.ascontiguousarray(be_view, dtype=np.int16)
 
-    out = np.empty(nelements, dtype=np.int32)
     ll_src = <short*> cnp.PyArray_DATA(native_arr)
+    # pl_l2pi reads the header words before it looks at srclen: the third,
+    # and the fifth when the third is not positive.
+    if n_opcodes < 3 or (ll_src[2] <= 0 and n_opcodes < 5):
+        raise PlioError(
+            f"plio decode: {n_opcodes} words are too few for a line list header")
+    out = np.empty(nelements, dtype=np.int32)
     px_dst = <int*> cnp.PyArray_DATA(out)
     npix = <int> nelements
 

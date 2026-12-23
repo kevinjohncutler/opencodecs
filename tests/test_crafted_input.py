@@ -234,3 +234,23 @@ def test_hcompress_stops_at_the_end_of_its_input():
                         guarded(stream(512, 512, tail, (16, 16, 16))),
                         bytes_per_pixel=bpp)
     """, _PRELUDE + _HCOMP)
+
+
+@needs_guard_page
+def test_plio_reads_no_header_past_a_short_payload():
+    # The decoder reads word 3 of its line list, and word 5 when word 3 is
+    # not positive, before it compares anything with the payload's length.
+    _need("_plio")
+    _child("""
+        from opencodecs.codecs._plio import PlioError, decode_raw
+        for words in ([], [0], [0, 7], [0, 7, 0], [0, 7, -100], [0, 7, -100, 9]):
+            payload = np.array(words, ">i2").tobytes()
+            refuses(PlioError, decode_raw, guarded(payload) if words else payload,
+                    nelements=16, match="line list header")
+        # The old form has its length in word 3 and codes from word 4 (16
+        # zeros); the new one a 7-word header, then 16 pixels of value 1.
+        for words, value in (([0, 0, 4, 16], 0),
+                             ([0, 7, -100, 8, 0, 0, 0, 0x4000 + 16], 1)):
+            a = decode_raw(guarded(np.array(words, ">i2").tobytes()), nelements=16)
+            assert a.tolist() == [value] * 16
+    """)
