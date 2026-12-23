@@ -393,6 +393,41 @@ def test_hdf5_does_not_read_other_files(h5_files, name):
                             allow_external=True).tobytes() == CANARY
 
 
+def test_hdf5_climbs_from_the_target_of_a_symbolic_link(tmp_path):
+    """After a link to a folder, ".." is the folder above that one, except
+    on Windows. The file beside the main one is only what the name looks
+    like, and must not be the one that is checked."""
+    h5py = pytest.importorskip("h5py")
+    scan, away = tmp_path / "scan", tmp_path / "away"
+    scan.mkdir()
+    (away / "sub").mkdir(parents=True)
+    try:
+        (scan / "to").symlink_to(away / "sub", target_is_directory=True)
+    except OSError:
+        pytest.skip("this user cannot make symbolic links")
+    own = np.zeros(64, np.uint8)
+    for folder, data in ((scan, own), (away, np.frombuffer(CANARY, np.uint8))):
+        with h5py.File(folder / "x.h5", "w") as f:
+            f["d"] = data
+    with h5py.File(scan / "main.h5", "w") as f:
+        f["on"] = h5py.ExternalLink("to/../x.h5", "/d")
+        f["plain"] = h5py.ExternalLink("x.h5", "/d")
+    codec = oc.get_codec("hdf5")
+    for main in (scan / "main.h5", scan / "to" / ".." / ".." / "scan" / "main.h5"):
+        if main.exists():
+            assert not codec.decode(main, dataset="plain").any()
+        try:
+            data = codec.decode(main, dataset="on")
+        except (ValueError, OSError):
+            continue
+        assert not data.any()
+    if os.path.samefile(scan / "to" / "..", away):
+        with pytest.raises(ValueError, match="allow_external"):
+            codec.decode(scan / "main.h5", dataset="on")
+        data = codec.decode(scan / "main.h5", dataset="on", allow_external=True)
+        assert data.tobytes() == CANARY
+
+
 @pytest.mark.parametrize("allow", [False, True])
 def test_hdf5_in_memory_reads_no_file(h5_files, allow):
     codec = oc.get_codec("hdf5")

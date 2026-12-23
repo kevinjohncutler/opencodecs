@@ -75,9 +75,9 @@ class ExternalData:
         self._passed: set = set()
         self._folders = ()
         if self._on_disk:
-            self._folders = tuple(
-                os.path.dirname(path) for path in
-                (os.path.abspath(h5.filename), os.path.realpath(h5.filename)))
+            here = os.path.dirname(_located(h5.filename))
+            self._folders = (here, os.path.realpath(here),
+                             os.path.dirname(os.path.realpath(h5.filename)))
 
     def check(self, dataset):
         """``dataset``, once its samples are known to be the file's own."""
@@ -138,8 +138,8 @@ class ExternalData:
         # A name that starts so can be another host's, or a device.
         if not self._on_disk or name.replace("\\", "/").startswith(("//", "/??/")):
             self._refuse(what, name)
-        home = os.path.dirname(os.path.abspath(group.file.filename))
-        path = os.path.normpath(os.path.join(home, name))
+        home = os.path.dirname(_located(group.file.filename))
+        path = _located(os.path.join(home, name))
         if not self._inside(os.path.dirname(path)):
             if os.path.exists(path):
                 self._refuse(what, name)
@@ -173,7 +173,7 @@ class ExternalData:
             return
         home = None
         if self._on_disk:
-            where = os.path.abspath(dataset.file.filename)
+            where = _located(dataset.file.filename)
             home = os.path.dirname(where)
             if not self._inside(home):
                 self._refuse(dataset.name, where)
@@ -204,6 +204,19 @@ class ExternalData:
             elif os.path.exists(name):
                 # Not beside the file, so HDF5 tries the current directory.
                 self._refuse(dataset.name, name)
+
+
+def _located(path) -> str:
+    """``path``, absolute and without "..".
+
+    After a symbolic link, ".." leads above the link's target, not back to
+    the folder with the link, so ``os.path.abspath`` alone would name
+    another file than the one the system opens.
+    """
+    folder, name = os.path.split(path)
+    if ".." in folder.replace("\\", "/").split("/"):
+        folder = os.path.realpath(folder)
+    return os.path.abspath(os.path.join(folder, name))
 
 
 def _grows(dataset) -> bool:
