@@ -13,6 +13,8 @@ from libc.stdlib cimport malloc, realloc, free
 from libc.string cimport memcpy, memset
 from libc.stdint cimport uint8_t, uint16_t, int64_t
 
+import os
+
 import numpy as np
 cimport numpy as cnp
 
@@ -123,9 +125,23 @@ _source_reader.wait_for_file_size = _source_size
 
 cdef _ensure_init():
     global _heif_initialized
-    if not _heif_initialized:
+    if _heif_initialized:
+        return
+    variable = "LIBHEIF_PLUGIN_PATH"
+    if os.name == "nt" and variable not in os.environ:
+        # libheif loads every DLL in its plugin folder. In conda-forge's
+        # build, which the wheels contain, that is a folder of the build
+        # machine, D:/bld/..., so on the user's machine it would be one that
+        # anyone who hands over a drive could fill. Name one that is not there.
+        os.environ[variable] = os.path.join(os.path.dirname(__file__),
+                                            "no-libheif-plugins")
+        try:
+            heif_init(NULL)
+        finally:
+            del os.environ[variable]
+    else:
         heif_init(NULL)
-        _heif_initialized = True
+    _heif_initialized = True
 
 
 def frame_count(data) -> int:

@@ -59,6 +59,11 @@ CATALOG = {
         'if sys.platform == "darwin":':
             "a copy off such a mount inherits com.apple.quarantine",
     },
+    "src/opencodecs/codecs/_heif.pyx": {
+        'if os.name == "nt" and variable not in os.environ:':
+            "conda-forge's libheif for Windows has a plugin folder on the drive "
+            "of the machine that built it; elsewhere the folder is the system's",
+    },
     "src/opencodecs/codecs/oc_load.h": {
         "#if !defined(OC_LOAD_BSWAP64) && defined(_MSC_VER)":
             "MSVC has no __builtin_bswap64 and keeps an OR of shifted bytes as "
