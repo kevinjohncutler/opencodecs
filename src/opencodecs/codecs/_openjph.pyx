@@ -562,6 +562,28 @@ def _decode_target(out, shape, dtype):
 # 16 threads instead of 110. An untiled image has nothing to divide.
 
 _SOC_SIZ = b"\xff\x4f\xff\x51"
+_TILE_PART_MIN = 14     # SOT marker segment and SOD: the least one tile takes
+
+
+def _check_tile_count(const uint8_t[::1] src):
+    """Refuse more tiles than a codestream of this length can hold.
+
+    OpenJPH builds the structures of every tile the SIZ marker declares,
+    hundreds of kilobytes each, before it reads the first one, so a
+    damaged image size in a file of a few kilobytes took gigabytes. Every
+    tile has at least one tile-part."""
+    head = bytes(src[:40])
+    if len(head) < 40 or head[:4] != _SOC_SIZ:
+        return
+    xsiz, ysiz, _, _, xt, yt, xto, yto = (
+        int.from_bytes(head[i:i + 4], "big") for i in range(8, 40, 4))
+    if xt == 0 or yt == 0 or xsiz <= xto or ysiz <= yto:
+        return              # OpenJPH reports these
+    tiles = -(-(xsiz - xto) // xt) * -(-(ysiz - yto) // yt)
+    if tiles * _TILE_PART_MIN > src.shape[0]:
+        raise OpenJphError(
+            f"HTJ2K decode: the header declares {tiles} tiles, more than "
+            f"{src.shape[0]} bytes can hold")
 
 
 def _tile_plan(data):
@@ -592,7 +614,7 @@ def _tile_plan(data):
             return None
     ntx = -(-(xsiz - xto) // xt)
     nty = -(-(ysiz - yto) // yt)
-    if ntx * nty < 2:
+    if ntx * nty < 2 or ntx * nty * _TILE_PART_MIN > n:
         return None
     pos = 4 + lsiz
     main = []
@@ -761,6 +783,8 @@ def decode(data, *, bint ignore_unsupported=False, int reduce=0,
         size_t out_nbytes
         cnp.ndarray result
 
+    from opencodecs.core.memory import check_memory
+
     rd, rr = _reductions(reduce, skipres)
     if (rd == 0 and rr == 0 and not resilient and not ignore_unsupported
             and numthreads != 1):
@@ -776,6 +800,9 @@ def decode(data, *, bint ignore_unsupported=False, int reduce=0,
     srcsize = <size_t> src.shape[0]
     if srcsize == 0:
         raise OpenJphError("decode: empty input")
+
+    if not resilient:
+        _check_tile_count(src)
 
     # Sized at the SAME reduction the decode will use, so the buffer
     # matches the reconstructed extent rather than the full image.
@@ -813,6 +840,8 @@ def decode(data, *, bint ignore_unsupported=False, int reduce=0,
     int_dtype = np.dtype(f"{'i' if (info.is_signed or dtype.kind == 'f') else 'u'}"
                          f"{bytes_per_sample}")
     if out is None:
+        check_memory(int(np.prod(shape, dtype=object)) * bytes_per_sample,
+                     f"a {info.width} x {info.height} HTJ2K image")
         result = np.empty(shape, dtype=int_dtype)
     else:
         result = _decode_target(out, shape, dtype)

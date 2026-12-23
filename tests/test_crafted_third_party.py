@@ -223,3 +223,28 @@ def test_lz4_frame_content_size(size):
              + bytes([xxh32(descriptor) >> 8 & 0xFF])
              + struct.pack("<I", 4 | 0x80000000) + b"abcd" + bytes(4))
     _refused("_lz4", "m.decode(data)", frame, "Lz4Error", "can hold")
+
+
+# ---- HTJ2K ----
+
+# A 16 x 16 uint8 image of zeros.
+HTJ2K = _unpack(
+    "c-s5#|38pH(}4j91fUoOQ2C7PjEw&S7&sW1K)nA!3_L&<BLf2qiv#2T7zP#vi~lJM;tY)b"
+    "1*v&n0UiorsYMC~dd9|j273P|FmQp*5Mf~aKl#9f|1~TO|8D{S?sgWQ")
+
+# Memory limits are tested against a machine that says it has 1 GiB.
+_ONE_GIB = ("from opencodecs.core import memory\n"
+            "memory.physical_memory = lambda: 2**30")
+
+
+@pytest.mark.parametrize("call", ["m.decode(data)", "m.decode(data, reduce=0, numthreads=1)"])
+@pytest.mark.parametrize("ysize, tile", [(16, 1), (0xFF000010, 16)])
+def test_htj2k_more_tiles_than_bytes(call, ysize, tile):
+    # Xsiz, Ysiz, XOsiz, YOsiz, XTsiz, YTsiz at byte 8
+    stream = _patched(HTJ2K, 8, struct.pack(">IIIIII", 65535, ysize, 0, 0, tile, tile))
+    _refused("_openjph", call, stream, "OpenJphError")
+
+
+def test_htj2k_image_larger_than_memory():
+    stream = _patched(HTJ2K, 8, struct.pack(">IIIIII", 2**17, 2**17, 0, 0, 2**17, 2**17))
+    _refused("_openjph", "m.decode(data)", stream, "MemoryError", "16 GiB", _ONE_GIB)
