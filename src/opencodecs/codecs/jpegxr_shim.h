@@ -6,6 +6,8 @@
 
 #define OC_JXR_EINVAL (-1000)
 #define OC_JXR_ENOMEM (-1001)
+#define OC_JXR_ELAYOUT (-1002)  /* codestream and container disagree */
+#define OC_JXR_ESIZE (-1003)    /* more pixels than the data can hold */
 
 typedef struct oc_jxr oc_jxr;
 

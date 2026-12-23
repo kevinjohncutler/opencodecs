@@ -38,6 +38,141 @@ struct oc_jxr {
     PKImageDecode *decoder;
 };
 
+/* Bytes per stored sample of a bit depth, 0 for one with no plain layout. */
+static int sample_bytes(int bitdepth)
+{
+    switch (bitdepth) {
+    case BD_8:
+        return 1;
+    case BD_16:
+    case BD_16S:
+    case BD_16F:
+    case BD_5:
+    case BD_565:
+        return 2;
+    case BD_32:
+    case BD_32S:
+    case BD_32F:
+    case BD_10:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+/* Whether jxrlib stays inside the caller's buffer.
+ *
+ * The buffer is sized from the container's pixel format, but jxrlib writes
+ * pixels as the codestream's own header describes them, and never compares
+ * the two. A damaged file whose codestream has more channels or wider
+ * samples than its container says would be written past the buffer's end. */
+static int layout_agrees(const PKImageDecode *decoder,
+                         const PKPixelInfo *pixel)
+{
+    const CWMImageInfo *image = &decoder->WMP.wmiI;
+    const CWMIStrCodecParam *coded = &decoder->WMP.wmiSCP;
+    const int bytes = sample_bytes(image->bdBitDepth);
+    size_t samples, written;
+
+    /* jxrlib lets the undefined internal format 5 through, with no channel
+     * count set. */
+    if (coded->cfColorFormat != Y_ONLY && coded->cfColorFormat != YUV_420
+        && coded->cfColorFormat != YUV_422 && coded->cfColorFormat != YUV_444
+        && coded->cfColorFormat != CMYK && coded->cfColorFormat != NCOMPONENT)
+        return 0;
+    if (pixel->bdBitDepth == BD_1)
+        return image->bdBitDepth == BD_1;
+    if (bytes == 0 || bytes != sample_bytes(pixel->bdBitDepth))
+        return 0;
+    samples = pixel->cbitUnit / (8 * bytes);
+    switch (image->cfColorFormat) {
+    case Y_ONLY:
+        written = 1;
+        break;
+    case YUV_420:
+    case YUV_422:
+        /* Several pixels to a unit; no other container format has that. */
+        if (pixel->cfColorFormat != image->cfColorFormat)
+            return 0;
+        written = image->cfColorFormat == YUV_420 ? 6 : 4;
+        break;
+    case YUV_444:
+    case NCOMPONENT:
+        written = coded->cChannel;
+        break;
+    case CMYK:
+    case CF_RGBE:
+        written = 4;
+        break;
+    case CF_RGB:
+        written = coded->cfColorFormat == NCOMPONENT ? coded->cChannel : 3;
+        break;
+    default:
+        return 0;
+    }
+    return written <= samples;
+}
+
+/* Whether the separately coded alpha plane is one: jxrlib reads its size,
+ * bit depth and channel count from its own header too. */
+static int alpha_agrees(const PKImageDecode *decoder)
+{
+    oc_stream *stream = decoder->pStream;
+    CWMImageInfo image = decoder->WMP.wmiI;
+    CWMIStrCodecParam coded = decoder->WMP.wmiSCP;
+    size_t start;
+    int ok;
+
+    if (stream->GetPos(stream, &start) < 0
+        || stream->SetPos(stream, decoder->WMP.wmiDEMisc.uAlphaOffset) < 0)
+        return 0;
+    ok = OC_JXR(ImageStrDecGetInfo)(&image, &coded) == ICERR_OK
+         && image.cWidth == decoder->WMP.wmiI.cWidth
+         && image.cHeight == decoder->WMP.wmiI.cHeight
+         && sample_bytes(image.bdBitDepth)
+            == sample_bytes(decoder->WMP.wmiI.bdBitDepth)
+         && image.cfColorFormat != CF_RGBE
+         && coded.cfColorFormat == Y_ONLY;
+    return stream->SetPos(stream, start) >= 0 && ok;
+}
+
+static unsigned u16(const unsigned char *p)
+{
+    return p[0] | (unsigned)p[1] << 8;
+}
+
+static size_t u32(const unsigned char *p)
+{
+    return u16(p) | (size_t)u16(p + 2) << 16;
+}
+
+/* Whether the container's caption entries are byte strings of the stream.
+ *
+ * jxrlib terminates a caption through the pointer it was read into without
+ * looking whether reading worked: for a caption with an impossible length
+ * the pointer is NULL, and for one of type SHORT it is a number from the
+ * file. */
+static int captions_readable(const unsigned char *data, size_t size)
+{
+    enum { BYTE_TYPE = 1, ASCII_TYPE = 2, UNDEFINED_TYPE = 7,
+           CAPTION = 0x9c9b };
+    size_t at, count;
+
+    if (size < 8 || (at = u32(data + 4)) > size - 2)
+        return 1;               /* jxrlib refuses it */
+    count = u16(data + at);
+    for (at += 2; count > 0 && size - at >= 12; count--, at += 12) {
+        const unsigned type = u16(data + at + 2);
+        const size_t length = u32(data + at + 4);
+        if (u16(data + at) == CAPTION
+            && (length == 0 || length > size
+                || (type != BYTE_TYPE && type != ASCII_TYPE
+                    && type != UNDEFINED_TYPE)))
+            return 0;
+    }
+    return 1;
+}
+
 int oc_jxr_open(const void *data, size_t size, oc_jxr **handle,
                 oc_jxr_info *info)
 {
@@ -51,7 +186,8 @@ int oc_jxr_open(const void *data, size_t size, oc_jxr **handle,
 
     *handle = NULL;
     memset(info, 0, sizeof(*info));
-    if (data == NULL || size == 0)
+    if (data == NULL || size == 0
+        || !captions_readable((const unsigned char *)data, size))
         return OC_JXR_EINVAL;
     err = OC_JXR(CreateWS_Memory)(&stream, (void *)data, size);
     if (err < 0)
@@ -89,6 +225,18 @@ int oc_jxr_open(const void *data, size_t size, oc_jxr **handle,
     if (width <= 0 || height <= 0) {
         decoder->Release(&decoder);
         return OC_JXR_EINVAL;
+    }
+    /* Every 16 x 16 macroblock takes at least one bit, for its DC level.
+     * jxrlib does not stop at the end of the data, so an image size that
+     * the stream cannot hold would be decoded from nothing, for minutes. */
+    if ((((size_t)width + 15) / 16) * (((size_t)height + 15) / 16) / 8 > size) {
+        decoder->Release(&decoder);
+        return OC_JXR_ESIZE;
+    }
+    if (!layout_agrees(decoder, &pixel)
+        || (decoder->WMP.bHasAlpha && !alpha_agrees(decoder))) {
+        decoder->Release(&decoder);
+        return OC_JXR_ELAYOUT;
     }
     h = (oc_jxr *)malloc(sizeof(*h));
     if (h == NULL) {

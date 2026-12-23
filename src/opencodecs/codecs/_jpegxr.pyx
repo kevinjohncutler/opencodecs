@@ -37,6 +37,8 @@ cdef extern from "jpegxr_shim.h" nogil:
                     oc_jxr_info* info)
     int oc_jxr_copy(oc_jxr* handle, void* out, size_t stride)
     void oc_jxr_close(oc_jxr* handle)
+    int OC_JXR_ELAYOUT
+    int OC_JXR_ESIZE
 
 
 class JpegXrError(RuntimeError):
@@ -46,6 +48,17 @@ class JpegXrError(RuntimeError):
 # jxrlib BITDEPTH_BITS -> numpy dtype. BD_1 (bilevel) and the packed
 # 5/10/565-bit formats have no plain array layout and are refused.
 _DTYPES = {1: "u1", 2: "u2", 3: "i2", 4: "f2", 5: "u4", 6: "i4", 7: "f4"}
+
+
+cdef object _open_error(int err):
+    if err == OC_JXR_ELAYOUT:
+        return JpegXrError(
+            "JPEG XR codestream does not have the pixel format its "
+            "container declares")
+    if err == OC_JXR_ESIZE:
+        return JpegXrError(
+            "JPEG XR header declares more pixels than the data can hold")
+    return JpegXrError(f"JPEG XR header parse failed (jxrlib error {err})")
 
 
 cdef object _layout(oc_jxr_info* info):
@@ -92,7 +105,7 @@ def decode(data, *, out=None, bgr=None):
     with nogil:
         err = oc_jxr_open(ptr, size, &handle, &info)
     if err != 0:
-        raise JpegXrError(f"JPEG XR header parse failed (jxrlib error {err})")
+        raise _open_error(err)
     try:
         shape, dtype, samples = _layout(&info)
         if out is None:
@@ -131,7 +144,7 @@ def info(data):
         raise JpegXrError("empty JPEG XR stream")
     err = oc_jxr_open(<const void*> &src[0], <size_t> src.shape[0], &handle, &i)
     if err != 0:
-        raise JpegXrError(f"JPEG XR header parse failed (jxrlib error {err})")
+        raise _open_error(err)
     oc_jxr_close(handle)
     return {"width": i.width, "height": i.height, "channels": i.channels,
             "bitdepth": i.bitdepth, "bits_per_pixel": i.bits_per_pixel,

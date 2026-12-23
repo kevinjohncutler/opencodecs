@@ -114,3 +114,78 @@ def test_blosc2_negative_size(call):
     chunk[:4] = b"\x05\x01\x00\x01"
     chunk[4:16] = struct.pack("<iii", -(2**31), 32, 64)
     _refused("_blosc2", call, bytes(chunk), "Blosc2Error")
+
+
+# ---- JPEG XR: the codestream header disagrees with the container -----------
+
+# 16 x 16 images of zeros.
+JXR_GRAY = _unpack(
+    "c-r&y+{38Az`&q#_-;P4-#_n-t+wT5y(c*spn!vcaStPd0GP$Vz_f>jfe|Xx0A+*Z8j;vd"
+    "d$^%$4mdR<u@6Aiv;px!C_4gbR=96~hkuAagCOGpMh1Q$Y)}AN$CCdaq>7PY;v+^L1_lQO"
+    "35Kxezf3nNeK^s5+*e~J|3}7JlSQ)sY_CqJ_nY-9H~Q)B^~*lBm&=^qe&@{AZO>vh0040!"
+    "H}(")
+
+JXR_RGBA = _unpack(
+    "c-r&y+{38Az`&rp_W0M{th>(3S1g)oswVZ40SdSn822zT2mo0eK+Lp<g@F+&(*R|I<QkFK"
+    "O?$YZY7RIxBe4%a)yxCpgHU!65Fdi+1rmp$Y%8cG;l2SL{vrMhf{X_W8Tc9a6BrIKFz|qk"
+    "1Ie=F{|BjNWH|8=$Wv@!;9y~9Km#m~?)-P#<`O3<Sn+bHu;M=j{bf^}_aEQ2iT~y0Sl`t("
+    "+e^RP3wZZ<X4&tV)3)6?Jq>On!vRK+jSLM697s0JVS<_4008#nMPv")
+
+_GRAY_HEADER = JXR_GRAY.index(b"WMPHOTO")
+
+_ALPHA_HEADER = JXR_RGBA.rindex(b"WMPHOTO")
+
+
+@pytest.mark.parametrize("at, value", [
+    (11, 0x71),     # RGB samples for a gray container
+    (11, 0x41),     # CMYK
+    (11, 0x11),     # YUV 4:2:0
+    (11, 0x07),     # 32-bit samples for an 8-bit container
+    (11, 0x02),     # 16-bit
+    (11, 0x0D),     # an undefined bit depth
+    (16, 0xA0),     # an undefined internal color format
+])
+def test_jpegxr_codestream_wider_than_container(at, value):
+    stream = _patched(JXR_GRAY, _GRAY_HEADER + at, bytes([value]))
+    _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "pixel format")
+
+
+@pytest.mark.parametrize("at, value", [
+    (11, 0x07),     # 32-bit alpha samples for an 8-bit image
+    (11, 0x81),     # RGBE
+    (13, 0x1F),     # an alpha plane of another height than the image
+    (16, 0xC0),     # several components in the alpha plane
+])
+def test_jpegxr_alpha_plane_is_not_one(at, value):
+    stream = _patched(JXR_RGBA, _ALPHA_HEADER + at, bytes([value]))
+    _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "pixel format")
+
+
+@pytest.mark.parametrize("type_, count", [
+    (1, 0x7FFFFFF0),    # longer than the file
+    (3, 1),             # a number, which jxrlib used as an address
+    (1, 0),
+])
+def test_jpegxr_caption(type_, count):
+    # The same directory with a caption added, written after the image.
+    start = struct.unpack_from("<I", JXR_GRAY, 4)[0]
+    n = struct.unpack_from("<H", JXR_GRAY, start)[0]
+    entries = JXR_GRAY[start + 2:start + 2 + 12 * n]
+    caption = struct.pack("<HHII", 0x9C9B, type_, count, 0x40000000)
+    directory = struct.pack("<H", n + 1) + entries + caption + bytes(4)
+    stream = _patched(JXR_GRAY, 4, struct.pack("<I", len(JXR_GRAY))) + directory
+    _refused("_jpegxr", "m.info(data)", stream, "JpegXrError")
+
+
+def test_jpegxr_more_pixels_than_the_data_holds():
+    # 65536 x 65536: 2**24 macroblocks, and at least a bit for each.
+    stream = _patched(JXR_GRAY, _GRAY_HEADER + 12, b"\xff\xff\xff\xff")
+    _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "can hold")
+
+
+def test_jpegxr_fixtures_decode():
+    jxr = pytest.importorskip("opencodecs.codecs._jpegxr")
+    assert jxr.decode(JXR_GRAY).shape == (16, 16)
+    assert not jxr.decode(JXR_GRAY).any()
+    assert jxr.decode(JXR_RGBA).shape == (16, 16, 4)
+    assert not jxr.decode(JXR_RGBA).any()

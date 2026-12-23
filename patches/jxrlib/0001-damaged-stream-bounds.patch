@@ -1,0 +1,65 @@
+Stay inside jxrlib's own tables on a damaged JPEG XR stream.
+
+- DecodeBlockHighpass wraps the scan position to 0 when a damaged stream
+  runs past the last coefficient, and DecodeSignificantRun then reads
+  gSignificantRunBin[15], one past its 15 entries. What it finds there
+  selects the entries it reads from two more tables, so the run length
+  depends on what the linker put next to the table. The 16th entry is 0, as
+  for the longest runs. Valid streams never reach it.
+- The "II" and "WMPHOTO" signatures were compared with strstr() on arrays
+  of 2 and 8 bytes with no terminating NUL, which reads on along the stack
+  when the bytes are not the signature.
+- ParsePFDEntry terminated the caption metadata through its pointer even
+  when reading it had failed (a NULL pointer plus an offset from the file)
+  or it was stored as a number (an address from the file), and marked it to
+  be freed.
+
+The decoded pixels of valid streams are unchanged. The faults are in
+Microsoft's jxrlib as well.
+
+--- a/Src/JxrDecode/jxrlib/image/sys/image.c
++++ b/Src/JxrDecode/jxrlib/image/sys/image.c
+@@ -57,7 +57,8 @@
+     -1,-1,-1,-1,
+     2,2,2,
+     1,1,1,1,
+-    0,0,0,0
++    0,0,0,0,
++    0 // reached only by a damaged stream, whose scan position wrapped to 0
+ };
+ 
+ const Int JXRLIB_API(gSignificantRunFixedLength)[] = {
+--- a/Src/JxrDecode/jxrlib/jxrgluelib/JXRGlueJxr.c
++++ b/Src/JxrDecode/jxrlib/jxrgluelib/JXRGlueJxr.c
+@@ -1716,6 +1716,11 @@
+                 &pID->WMP.sDescMetadata.pvarCaption));
+             assert((DPKVT_BYREF | DPKVT_UI1) == pID->WMP.sDescMetadata.pvarCaption.vt);
+ 
++            // Nothing to change if it could not be read, or is not a byte array
++            if ((DPKVT_BYREF | DPKVT_UI1) != pID->WMP.sDescMetadata.pvarCaption.vt ||
++                NULL == pID->WMP.sDescMetadata.pvarCaption.VT.pbVal)
++                break;
++
+             // Change type from C-style byte array to LPWSTR
+             assert((U8*)pID->WMP.sDescMetadata.pvarCaption.VT.pwszVal ==
+                 pID->WMP.sDescMetadata.pvarCaption.VT.pbVal);
+@@ -1810,7 +1815,7 @@
+     //================================
+     // Header
+     Call(pWS->Read(pWS, szSig, sizeof(szSig))); offPos += 2;
+-    FailIf(szSig != strstr(szSig, "II"), WMP_errUnsupportedFormat);
++    FailIf(szSig[0] != 'I' || szSig[1] != 'I', WMP_errUnsupportedFormat);
+ 
+     Call(JXRLIB_API(GetUShort)(pWS, offPos, &uWmpID)); offPos += 2;
+     FailIf(WMP_valWMPhotoID != (0x00FF & uWmpID), WMP_errUnsupportedFormat);
+--- a/Src/JxrDecode/jxrlib/image/decode/strdec.c
++++ b/Src/JxrDecode/jxrlib/image/decode/strdec.c
+@@ -2964,7 +2964,7 @@
+ // 0
+     /** signature **/
+     Call(pWS->Read(pWS, szMS, sizeof(szMS)));
+-    FailIf(szMS != (U8*)strstr((char*)szMS, "WMPHOTO"), WMP_errUnsupportedFormat);
++    FailIf(memcmp(szMS, "WMPHOTO", 7) != 0, WMP_errUnsupportedFormat);
+     //================================
+     Call(JXRLIB_API(attach_SB)(pSB, pWS));
+ 

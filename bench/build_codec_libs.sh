@@ -1010,6 +1010,7 @@ build_jxrlib() {
     local root
     root=$(fetch_tar libczi "$LIBCZI_JXR_COMMIT" \
         "https://github.com/ZEISS/libczi/archive/$LIBCZI_JXR_COMMIT.tar.gz")
+    apply_patches jxrlib "$root"
     local src="$root/Src/JxrDecode/jxrlib"
     local build="$root/_jxrbuild"
     rm -rf "$build"
