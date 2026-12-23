@@ -1005,7 +1005,8 @@ build_jxrlib() {
         MINGW*|MSYS*|CYGWIN*)
             echo "  jxrlib: Windows takes it from conda-forge, skipping"; return ;;
     esac
-    is_built jxrlib "$v" && { echo "  jxrlib $v already built"; return; }
+    # "patched": an install from before patches/jxrlib is built again.
+    is_built jxrlib "$v patched" && { echo "  jxrlib $v already built"; return; }
     echo "==> jxrlib $v (libCZI $LIBCZI_JXR_COMMIT)"
     local root
     root=$(fetch_tar libczi "$LIBCZI_JXR_COMMIT" \
@@ -1093,7 +1094,7 @@ CONFIG
     install -m 644 "$src/common/include/"*.h "$PREFIX/include/jxrlib/common/include/"
     install -m 644 "$src/image/sys/"*.h "$PREFIX/include/jxrlib/image/sys/"
     printf '#include "jxrgluelib/JXRGlue.h"\n' > "$PREFIX/include/jxrlib/JXRGlue.h"
-    mark_built jxrlib "$v"
+    mark_built jxrlib "$v patched"
 }
 
 # ---- lerc (Esri Limited Error Raster Compression) ----------------------
