@@ -286,3 +286,89 @@ def test_rgbe_pixel_count_does_not_wrap():
                     b"#?RADIANCE\\nFORMAT=32-bit_rle_rgbe\\n\\n"
                     + size.encode() + b"\\n" + bytes(4 * pixels))
     """)
+
+
+_ZFP = """
+from opencodecs.codecs import _zfp
+from opencodecs.codecs._zfp import ZfpError
+
+y, x = np.mgrid[:40, :56]
+image = (np.sin(x / 7) * np.cos(y / 5)).astype(np.float32)
+volume = np.stack([image[:20, :24] * k for k in range(1, 9)])
+modes = [dict(), dict(mode="rate", rate=8), dict(mode="precision", precision=14),
+         dict(mode="accuracy", accuracy=1e-3)]
+"""
+
+
+def test_zfp_refuses_input_without_a_header():
+    # zfp reads the header, and then the blocks it claims, from whatever
+    # memory follows the input.
+    _need("_zfp")
+    _child("""
+        rng = np.random.default_rng(0)
+        whole = _zfp.encode(volume, mode="rate", rate=8)
+        inputs = [b"", b"zfp", bytes(24), b"\\xff" * 4096, whole[24:], whole[:12]]
+        inputs += [rng.bytes(n) for n in range(1, 200)]
+        for data in inputs:
+            for f in (_zfp.decode, _zfp.block_grid):
+                refuses(ValueError, f, data)
+            refuses(ZfpError, _zfp.decode_block, data, 0)
+    """, _PRELUDE + _ZFP)
+
+
+def test_zfp_refuses_a_truncated_stream():
+    # Every cut either raises or, when only padding is gone, decodes to
+    # the same array.
+    _need("_zfp")
+    _child("""
+        for a in (image, volume, image.astype(np.float64), (image * 1e6).astype(np.int32)):
+            for kw in modes:
+                if a.dtype == np.int32 and "accuracy" in kw:
+                    continue
+                whole = _zfp.encode(a, **kw)
+                want = _zfp.decode(whole).tobytes()
+                refused = 0
+                for cut in list(range(1, 40)) + [len(whole) // 2, len(whole) - 30]:
+                    try:
+                        assert _zfp.decode(whole[:-cut]).tobytes() == want, (kw, cut)
+                    except ZfpError:
+                        refused += 1
+                assert refused >= 32, (kw, refused)
+    """, _PRELUDE + _ZFP)
+
+
+def test_zfp_refuses_blocks_the_stream_cannot_hold():
+    # The metadata after the magic holds the dimensions: 48 bits for one,
+    # and 2**32 + 4 values were allocated as 4.
+    _need("_zfp")
+    _child("""
+        for ndim in (1, 2, 3):
+            a = volume.ravel()[:4 ** ndim].reshape((4,) * ndim)
+            for kw in modes:
+                whole = bytearray(_zfp.encode(a, **kw))
+                assert np.array_equal(_zfp.decode(whole).shape, a.shape)
+                meta = int.from_bytes(whole[4:12], "little")
+                for bit in range(4, 52):
+                    big = whole.copy()
+                    big[4:12] = (meta ^ (1 << bit)).to_bytes(8, "little")
+                    try:
+                        got = _zfp.decode(big)
+                    except (ZfpError, ValueError):
+                        continue
+                    assert got.nbytes <= 8 * len(whole) * 4 ** 4 * 8
+    """, _PRELUDE + _ZFP)
+
+
+def test_zfp_block_reads_stay_inside_the_stream():
+    _need("_zfp")
+    _child("""
+        whole = _zfp.encode(volume, mode="rate", rate=8)
+        n = _zfp.block_grid(whole)["n_blocks"]
+        blocks = np.empty((n, 4, 4, 4), np.float32)
+        _zfp.decode_block_range(whole, 0, n, blocks)
+        assert np.array_equal(blocks[-1], _zfp.decode_block(whole, n - 1))
+        for start, stop in ((n - 1, n + 1), (n, n + 1), (10**6, 10**6 + 1), (-1, 1)):
+            refuses(ValueError, _zfp.decode_block_range, whole, start, stop,
+                    np.empty((stop - start, 4, 4, 4), np.float32))
+        refuses(ZfpError, _zfp.decode_block, whole[:-64], n - 1)
+    """, _PRELUDE + _ZFP)

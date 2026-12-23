@@ -30,10 +30,10 @@ cdef extern from "zfp.h" nogil:
 
     ctypedef struct zfp_field:
         zfp_type type
-        unsigned int nx
-        unsigned int ny
-        unsigned int nz
-        unsigned int nw
+        size_t nx
+        size_t ny
+        size_t nz
+        size_t nw
         int sx
         int sy
         int sz
@@ -68,6 +68,9 @@ cdef extern from "zfp.h" nogil:
     void zfp_stream_set_bit_stream(zfp_stream* stream, bitstream* bs)
     void zfp_stream_rewind(zfp_stream* stream)
     double zfp_stream_rate(const zfp_stream* stream, unsigned int dims)
+    void zfp_stream_params(const zfp_stream* stream, unsigned int* minbits,
+                           unsigned int* maxbits, unsigned int* maxprec,
+                           int* minexp)
     # Per-block decode. One function per (type, dimensionality); we
     # bind the 3-D float and double pair, which is what fixed-rate zfp
     # is used for in practice, and refuse the rest by name rather than

@@ -23,6 +23,8 @@ decode reconstructs the array without out-of-band parameters.
 
 from cpython.bytes cimport PyBytes_FromStringAndSize
 from libc.stdint cimport uint8_t
+from libc.stdlib cimport calloc, free
+from libc.string cimport memcpy
 
 import numpy as np
 cimport numpy as cnp
@@ -37,7 +39,7 @@ from zfp cimport (
     zfp_stream_set_bit_stream, zfp_stream_set_reversible,
     zfp_stream_set_rate, zfp_stream_set_precision, zfp_stream_set_accuracy,
     zfp_compress, zfp_decompress, zfp_write_header, zfp_read_header,
-    zfp_stream_rate, zfp_decode_block_float_3,
+    zfp_stream_rate, zfp_stream_params, zfp_decode_block_float_3,
     zfp_decode_block_double_3, stream_rtell, stream_rseek,
     ZFP_HEADER_FULL,
     bitstream, stream_open, stream_close, stream_size,
@@ -47,7 +49,7 @@ from zfp cimport (
 cnp.import_array()
 
 
-class ZfpError(RuntimeError):
+class ZfpError(RuntimeError, ValueError):
     """Raised on ZFP encode/decode failures."""
 
 
@@ -65,6 +67,46 @@ cdef int _ndim_from_field(zfp_field* f) nogil:
     if f.nz > 0: return 3
     if f.ny > 0: return 2
     return 1
+
+
+# The most bytes zfp_read_header reads: 148 header bits, in 64-bit words.
+_HEADER_BYTES = 24
+
+
+cdef const uint8_t[::1] _whole_words(const uint8_t[::1] src):
+    """``src``, zero-padded to whole 64-bit words and to a full header.
+
+    zfp reads words and does not know where the buffer ends. Its own
+    streams are whole words already and are returned as they are.
+    """
+    cdef Py_ssize_t n = max(_HEADER_BYTES, (src.shape[0] + 7) // 8 * 8)
+    if n == src.shape[0]:
+        return src
+    return bytes(src) + bytes(n - src.shape[0])
+
+
+cdef object _check_blocks(zfp_stream* zstream, zfp_field* field,
+                          bitstream* bs, Py_ssize_t srcsize):
+    """Refuse a stream too short for the blocks its header claims.
+
+    A block takes at least ``minbits`` bits, and at least one, so this
+    also bounds the size of the output. Call it right after
+    zfp_read_header. Returns whether every block has the same size, in
+    which case the whole stream is known to be there.
+    """
+    cdef unsigned int minbits, maxbits, maxprec
+    cdef int minexp
+    zfp_stream_params(zstream, &minbits, &maxbits, &maxprec, &minexp)
+    nblocks = 1
+    for n in (field.nx, field.ny, field.nz, field.nw):
+        nblocks *= (int(n) + 3) // 4 or 1
+    need = int(stream_rtell(bs)) + nblocks * max(int(minbits), 1)
+    if field.nx == 0 or need > 8 * int(srcsize):
+        raise ZfpError(
+            f"zfp: truncated or damaged stream: the header claims {nblocks} "
+            f"blocks, at least {(need + 7) // 8} bytes, and there are "
+            f"{srcsize}")
+    return minbits == maxbits
 
 
 def encode(arr, *,
@@ -239,8 +281,9 @@ def decode_block(data, index: int, *, out=None):
     srcsize = src.shape[0]
     if srcsize == 0:
         raise ZfpError("empty zfp stream")
+    src = _whole_words(src)
 
-    bs = stream_open(<void*> &src[0], <size_t> srcsize)
+    bs = stream_open(<void*> &src[0], <size_t> src.shape[0])
     if bs == NULL:
         raise ZfpError("stream_open returned NULL")
     zstream = zfp_stream_open(bs)
@@ -255,6 +298,7 @@ def decode_block(data, index: int, *, out=None):
     try:
         if zfp_read_header(zstream, field, ZFP_HEADER_FULL) == 0:
             raise ZfpError("zfp_read_header failed (full header missing)")
+        _check_blocks(zstream, field, bs, srcsize)
         ndim = _ndim_from_field(field)
         if ndim != 3:
             raise ZfpError(
@@ -366,8 +410,9 @@ def decode_block_range(data, start: int, stop: int, out):
     srcsize = src.shape[0]
     if srcsize == 0:
         raise ZfpError("empty zfp stream")
-    if stop <= start:
-        raise ValueError(f"zfp: empty block range [{start}:{stop})")
+    src = _whole_words(src)
+    if stop <= start or start < 0:
+        raise ValueError(f"zfp: bad block range [{start}:{stop})")
     n = stop - start
     if not isinstance(out, np.ndarray) or out.shape != (n, 4, 4, 4):
         raise ZfpError(
@@ -377,12 +422,13 @@ def decode_block_range(data, start: int, stop: int, out):
         raise ZfpError("zfp decode_block_range: out= must be C-contiguous")
     out_arr = out
 
-    bs = stream_open(<void*> &src[0], <size_t> srcsize)
+    bs = stream_open(<void*> &src[0], <size_t> src.shape[0])
     zstream = zfp_stream_open(bs)
     field = zfp_field_alloc()
     try:
         if zfp_read_header(zstream, field, ZFP_HEADER_FULL) == 0:
             raise ZfpError("zfp_read_header failed (full header missing)")
+        _check_blocks(zstream, field, bs, srcsize)
         if _ndim_from_field(field) != 3:
             raise ZfpError("zfp decode_block_range: only 3-D streams")
         if field.type == zfp_type_float:
@@ -401,6 +447,10 @@ def decode_block_range(data, start: int, stop: int, out):
                 "zfp decode_block_range: this stream is not fixed-rate")
         block_bits = <unsigned long long>(rate * 64.0 + 0.5)
         base_offset = stream_rtell(bs)
+        if int(base_offset) + int(stop) * int(block_bits) > 8 * int(srcsize):
+            raise ZfpError(
+                f"zfp decode_block_range: blocks [{start}:{stop}) run past "
+                f"the end of the stream")
         stream_rseek(
             bs, base_offset + <unsigned long long> start * block_bits)
         if is_double:
@@ -452,12 +502,14 @@ def block_grid(data) -> dict:
     srcsize = src.shape[0]
     if srcsize == 0:
         raise ZfpError("empty zfp stream")
-    bs = stream_open(<void*> &src[0], <size_t> srcsize)
+    src = _whole_words(src)
+    bs = stream_open(<void*> &src[0], <size_t> src.shape[0])
     zstream = zfp_stream_open(bs)
     field = zfp_field_alloc()
     try:
         if zfp_read_header(zstream, field, ZFP_HEADER_FULL) == 0:
             raise ZfpError("zfp_read_header failed (full header missing)")
+        _check_blocks(zstream, field, bs, srcsize)
         ndim = _ndim_from_field(field)
         rate = zfp_stream_rate(zstream, ndim)
         nbx = (int(field.nx) + 3) // 4
@@ -498,7 +550,9 @@ def decode(data, *, out=None) -> 'np.ndarray':
         zfp_field* field = NULL
         zfp_stream* zstream = NULL
         bitstream* bs = NULL
-        size_t rc
+        size_t rc, room
+        void* padded = NULL
+        unsigned long long header_bits
         cnp.ndarray out_arr
 
     try:
@@ -508,8 +562,9 @@ def decode(data, *, out=None) -> 'np.ndarray':
     srcsize = src.shape[0]
     if srcsize == 0:
         raise ZfpError("empty zfp stream")
+    src = _whole_words(src)
 
-    bs = stream_open(<void*> &src[0], <size_t> srcsize)
+    bs = stream_open(<void*> &src[0], <size_t> src.shape[0])
     if bs == NULL:
         raise ZfpError("stream_open returned NULL")
 
@@ -527,6 +582,7 @@ def decode(data, *, out=None) -> 'np.ndarray':
     try:
         if zfp_read_header(zstream, field, ZFP_HEADER_FULL) == 0:
             raise ZfpError("zfp_read_header failed (full header missing)")
+        fixed_size = _check_blocks(zstream, field, bs, srcsize)
 
         # Translate ZFP field's (nx, ny, nz, nw) — fastest-axis-first — to
         # numpy shape (slowest-axis-first).
@@ -564,6 +620,25 @@ def decode(data, *, out=None) -> 'np.ndarray':
             out_arr = np.empty(shape, dtype=dtype)
         zfp_field_set_pointer(field, <void*> out_arr.data)
 
+        # A stream of unequal blocks says nowhere how long it is, and zfp
+        # does not stop at the end of the buffer. Reading a truncated one
+        # stays inside a zeroed copy of the largest size these blocks can
+        # take (untouched, those pages cost nothing); below, having read
+        # past the real end is an error.
+        header_bits = stream_rtell(bs)
+        room = zfp_stream_maximum_size(zstream, field)
+        if not fixed_size and room > <size_t> src.shape[0]:
+            padded = calloc(room, 1)
+            if padded == NULL:
+                raise MemoryError(f"zfp decode: no {room} bytes of workspace")
+            memcpy(padded, &src[0], <size_t> srcsize)
+            stream_close(bs)
+            bs = stream_open(padded, room)
+            if bs == NULL:
+                raise ZfpError("stream_open returned NULL")
+            zfp_stream_set_bit_stream(zstream, bs)
+            stream_rseek(bs, header_bits)
+
         # zfp works over the bit stream and the field pointer, both
         # raw, and touches nothing Python. Held, the GIL made every
         # caller decoding blocks on threads measure 1.00x.
@@ -571,6 +646,20 @@ def decode(data, *, out=None) -> 'np.ndarray':
             rc = zfp_decompress(zstream, field)
         if rc == 0:
             raise ZfpError("zfp_decompress failed")
+        # rc is where decoding stopped, in bytes, as whole words.
+        if rc > <size_t> src.shape[0]:
+            raise ZfpError(
+                f"zfp: truncated or damaged stream: decoding read {rc} "
+                f"bytes, and there are {srcsize}")
+        if not fixed_size and rc > <size_t> srcsize:
+            # The last word is incomplete. That is a whole stream if a zfp
+            # built for 8-bit words wrote it, and a truncated one if the
+            # missing bytes matter: see whether they change the result.
+            tail = bytearray(src)
+            tail[srcsize:] = b"\xff" * (len(tail) - srcsize)
+            again = decode(tail, out=np.empty_like(out_arr))
+            if again.tobytes() != out_arr.tobytes():
+                raise ZfpError("zfp: truncated stream")
     finally:
         if field != NULL:
             zfp_field_free(field)
@@ -578,6 +667,7 @@ def decode(data, *, out=None) -> 'np.ndarray':
             zfp_stream_close(zstream)
         if bs != NULL:
             stream_close(bs)
+        free(padded)
     return out_arr
 
 
