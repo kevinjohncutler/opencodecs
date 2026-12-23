@@ -142,6 +142,21 @@ bool load_component_row(const void* src, int bytes_per_sample,
     return true;
 }
 
+// The DC level shift, which OpenJPH applies to unsigned components only.
+// `headroom` declares signed ones, so their samples are shifted here. An
+// unsigned 32-bit sample wraps in a 32-bit line and wraps back.
+void level_shift(ojph::line_buf* line, ojph::ui32 width, int bit_depth) {
+    const ojph::si64 half = ojph::si64(1) << (bit_depth - 1);
+    if (line->flags & ojph::line_buf::LFT_64BIT) {
+        for (ojph::ui32 i = 0; i < width; ++i) line->i64[i] -= half;
+    } else {
+        for (ojph::ui32 i = 0; i < width; ++i)
+            line->i32[i] = static_cast<ojph::si32>(
+                static_cast<ojph::ui32>(line->i32[i]) -
+                static_cast<ojph::ui32>(half));
+    }
+}
+
 // Decode: store one pulled line, clamped into the component's nominal
 // range (ISO/IEC 15444-1 Annex G.1.2 names clipping as the usual
 // treatment of quantization overshoot; OpenJPH's ojph_expand and
@@ -299,6 +314,10 @@ int opencodecs_htj2k_encode(
         set_error("the component transform needs at least 3 components");
         return 2;
     }
+    if (p->headroom && (!p->reversible || p->nlt_binary_complement)) {
+        set_error("headroom is for integers on the reversible path");
+        return 2;
+    }
 #if OPENJPH_VERSION_MAJOR == 0 && OPENJPH_VERSION_MINOR < 31
     // param_qcd::set_qfactor arrived after 0.27 (0.31.0 is what the wheels
     // build); an older system OpenJPH still builds, and a quality factor
@@ -316,6 +335,18 @@ int opencodecs_htj2k_encode(
     const ojph::ui32 H = static_cast<ojph::ui32>(p->height);
     const ojph::ui32 C = static_cast<ojph::ui32>(p->components);
     const size_t plane = static_cast<size_t>(W) * H;
+    // OpenJPH sizes a band's magnitudes from the declared precision and the
+    // gain of the wavelet. Without decomposition levels there is no gain,
+    // and the bits left hold +-(2**(B-1) - 1): the lowest sample, 0 in an
+    // unsigned image, is -2**(B-1) after the level shift and came back as
+    // the middle of the range. An unsigned 32-bit sample from 2**31 up,
+    // negative in OpenJPH's 32-bit line, is shifted past that range too.
+    // And the gain leaves out the rounding of the lifting steps, which at
+    // one bit is as large as the samples.
+    // Declaring one bit more makes OpenJPH reserve the bit in QCD, where
+    // any decoder finds it; the true precision and sign go into SIZ once
+    // the codestream is written.
+    const bool headroom = (p->headroom != 0);
 
     try {
         ojph::codestream cs;
@@ -337,8 +368,9 @@ int opencodecs_htj2k_encode(
         siz.set_num_components(C);
         for (ojph::ui32 c = 0; c < C; ++c) {
             siz.set_component(c, ojph::point(1, 1),
-                              static_cast<ojph::ui32>(p->bit_depth),
-                              is_signed);
+                              static_cast<ojph::ui32>(p->bit_depth +
+                                                      (headroom ? 1 : 0)),
+                              headroom || is_signed);
         }
 
         ojph::param_cod cod = cs.access_cod();
@@ -398,6 +430,7 @@ int opencodecs_htj2k_encode(
                 set_error("unexpected line buffer type");
                 return false;
             }
+            if (headroom && !is_signed) level_shift(line, W, p->bit_depth);
             line = cs.exchange(line, next_comp);
             return true;
         };
@@ -422,6 +455,23 @@ int opencodecs_htj2k_encode(
             return 4;
         }
         std::memcpy(buf, mf.get_data(), n);
+        if (headroom) {
+            // SOC, then SIZ: from byte 42, Ssiz and two sampling factors
+            // for each component. Ssiz is the precision less 1, with bit 7
+            // for signed.
+            uint8_t* ssiz = static_cast<uint8_t*>(buf) + 42;
+            const uint8_t declared = static_cast<uint8_t>(0x80 | p->bit_depth);
+            const uint8_t actual = static_cast<uint8_t>(
+                (is_signed ? 0x80 : 0) | (p->bit_depth - 1));
+            for (ojph::ui32 c = 0; c < C; ++c, ssiz += 3) {
+                if (42 + 3 * static_cast<size_t>(c) >= n || *ssiz != declared) {
+                    std::free(buf);
+                    set_error("encode: the SIZ marker is not where it should be");
+                    return 6;
+                }
+                *ssiz = actual;
+            }
+        }
         *out_buf = buf;
         *out_size = n;
         return 0;

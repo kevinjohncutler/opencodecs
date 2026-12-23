@@ -50,6 +50,10 @@ extern "C" {
  *   nlt_binary_complement : 1 to write an NLT marker of type 3 for all
  *                      components (ISO/IEC 15444-2), which is how
  *                      floating point samples are carried.
+ *   headroom         : 1 to code the samples with one magnitude bit more
+ *                      than OpenJPH reserves, which 1-bit images and
+ *                      images without decomposition levels can need.
+ *                      Reversible path only, without an NLT marker.
  *   tile_w, tile_h   : tile size; 0 for a single tile.
  *   tlm              : 1 to write a TLM marker.
  *   tilepart_resolutions, tilepart_components : tile-part divisions.
@@ -71,6 +75,7 @@ typedef struct {
     int num_decomp;
     int color_transform;
     int nlt_binary_complement;
+    int headroom;
     int tile_w;
     int tile_h;
     int tlm;

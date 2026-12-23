@@ -550,3 +550,124 @@ def test_htj2k_bitspersample_refusals():
     with pytest.raises(ValueError, match="float32"):
         get_codec("htj2k").encode(np.zeros((8, 8), np.float32),
                                   bitspersample=16)
+
+
+# ---------------------------------------------------------------------------
+# Limits of OpenJPH's encoder that used to give damaged files without an error
+# ---------------------------------------------------------------------------
+
+
+def test_code_blocks_1024_wide_are_refused_where_they_occur():
+    """OpenJPH overruns two arrays on a block over 1022 samples wide: such a
+    file did not decode, or decoded to other values."""
+    codec = get_codec("htj2k")
+    a = np.random.default_rng(0).integers(1, 3, (8, 2100)).astype(np.uint8)
+    for width, options in ((1022, {"resolutions": 1}), (2044, {}),
+                           (2100, {"tile": (1000, 1000)})):
+        image = a[:, :width]
+        data = codec.encode(image, block_size=(1024, 4), **options)
+        np.testing.assert_array_equal(codec.decode(data), image)
+    for width, options in ((1023, {"resolutions": 1}), (2045, {}),
+                           (2100, {"tile": (2100, 8)})):
+        with pytest.raises(ValueError, match="1022 samples"):
+            codec.encode(a[:, :width], block_size=(1024, 4), **options)
+
+
+@pytest.mark.parametrize("dtype", ["u1", "i1", "u2", "i2", "u4", "i4"])
+@pytest.mark.parametrize("shape", [(1, 1), (1, 300), (48, 70), (48, 70, 3)])
+def test_one_resolution_keeps_every_value(dtype, shape):
+    """Zeros came back as the middle of the range, and uint32 samples from
+    2**31 up lost their top bit. An image one pixel high has one resolution
+    whatever resolutions= says."""
+    codec = get_codec("htj2k")
+    info = np.iinfo(dtype)
+    middle = (info.min + info.max + 1) // 2
+    values = np.array([info.min, info.min + 1, middle, info.max], dtype)
+    rng = np.random.default_rng(0)
+    for a in (np.full(shape, info.min, dtype), np.full(shape, middle, dtype),
+              rng.choice(values, shape)):
+        for resolutions in (1, 3):
+            data = codec.encode(a, resolutions=resolutions)
+            assert oj.decode_info(data)["bit_depth"] == 8 * info.dtype.itemsize
+            for got in (codec.decode(data, planar=False),
+                        imagecodecs.htj2k_decode(data, planar=False)):
+                assert got.dtype == a.dtype
+                np.testing.assert_array_equal(got, a)
+
+
+def test_one_resolution_file_is_right_in_openjpeg():
+    """Another decoder than the one that wrote it."""
+    a = np.random.default_rng(0).choice(np.array([0, 1, 40000], "u2"), (48, 70))
+    data = get_codec("htj2k").encode(a, resolutions=1)
+    np.testing.assert_array_equal(get_codec("jpeg2k").decode(data), a)
+
+
+def test_one_resolution_float32():
+    codec = get_codec("htj2k")
+    a = np.array([[0.0, -0.0, 1.5, -np.inf, np.nan, -1e-45]], np.float32)
+    assert codec.decode(codec.encode(a, resolutions=1)).tobytes() == a.tobytes()
+    a = np.array([[1, 0xFFFFFFFF]], np.uint32).view(np.float32)
+    with pytest.raises(ValueError, match="every bit set"):
+        codec.encode(a, resolutions=1)
+    assert codec.decode(codec.encode(a)).tobytes() == a.tobytes()
+
+
+@pytest.mark.parametrize("dtype", ["u1", "i1", "u4"])
+def test_one_bit_noise(dtype):
+    """OpenJPH leaves no room for the wavelet's rounding, which at one bit
+    is as large as the samples: 38% of this image came back wrong."""
+    codec = get_codec("htj2k")
+    a = np.random.default_rng(0).integers(0, 2, (1025, 513)).astype(dtype)
+    if dtype == "i1":
+        a -= 1
+    data = codec.encode(a, bitspersample=1, num_decomp=9)
+    np.testing.assert_array_equal(codec.decode(data), a)
+    np.testing.assert_array_equal(imagecodecs.htj2k_decode(data), a)
+
+
+def _psnr(a, b, peak):
+    error = ((a.astype(float) - b.astype(float)) ** 2).mean()
+    return 10 * np.log10(peak ** 2 / error) if error else np.inf
+
+
+def test_lossy_level_100_does_not_crash():
+    """Over 30 magnitude bits OpenJPH calls a null pointer: this ended the
+    process at 25 bits, and wrote damaged files above."""
+    codec = get_codec("htj2k")
+    y, x = np.indices((64, 90))
+    for bits in (24, 25, 26, 30, 32):
+        a = ((x // 2 + y // 2) % 2 * ((1 << bits) - 1)).astype(np.uint32)
+        for options in ({}, {"num_decomp": 12}):
+            if bits == 24 and not options:
+                data = codec.encode(a, level=100)
+                assert _psnr(a, codec.decode(data), 1 << bits) > 100
+            else:
+                with pytest.raises(ValueError, match="30 magnitude bits"):
+                    codec.encode(a, level=100, **options)
+        data = codec.encode(a, level=99)
+        assert _psnr(a, codec.decode(data), 1 << bits) > 50
+
+
+@pytest.mark.parametrize("dtype", ["u4", "i4"])
+def test_lossy_32bit_level_follows_the_samples(dtype):
+    """The step is relative to the declared range: at 32 bits these labels
+    came back up to 42,000 off."""
+    y, x = np.indices((64, 90))
+    a = (x // 9 * 100 + y // 8 * 9).astype(dtype)
+    codec = get_codec("htj2k")
+    errors = [np.abs(codec.decode(codec.encode(a, level=level)).astype(int)
+                     - a.astype(int)).max() for level in (0.01, 0.001, 0.0001)]
+    assert errors == sorted(errors, reverse=True)
+    assert errors[-1] < 40
+    assert codec.decode(codec.encode(a, level=0.01)).dtype == a.dtype
+
+
+def test_lossy_float32_refuses_a_step_that_moves_exponents():
+    """level=50 returned infinities for samples between -1 and 1."""
+    codec = get_codec("htj2k")
+    a = np.random.default_rng(0).uniform(-1, 1, (64, 90)).astype(np.float32)
+    for level in (0.01, 1.0, 50, 100):
+        with pytest.raises(ValueError, match="too coarse for float32"):
+            codec.encode(a, level=level)
+    got = codec.decode(codec.encode(a, level=1e-4))
+    assert np.abs(got - a).max() < 0.05

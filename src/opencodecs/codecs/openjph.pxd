@@ -18,6 +18,7 @@ cdef extern from "openjph_shim.h" nogil:
         int num_decomp
         int color_transform
         int nlt_binary_complement
+        int headroom
         int tile_w
         int tile_h
         int tlm

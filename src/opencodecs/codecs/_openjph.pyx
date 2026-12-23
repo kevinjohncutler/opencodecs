@@ -36,6 +36,8 @@ from cpython.bytes cimport PyBytes_FromStringAndSize
 from libc.stdint cimport uint8_t, uint16_t
 from libc.string cimport memcpy
 
+import math
+
 import numpy as np
 cimport numpy as cnp
 
@@ -178,7 +180,12 @@ def encode(
         path. Below 1, the irreversible quantization step (smaller is
         closer to lossless; under 1e-5 means lossless). From 1 to 100,
         a JPEG-style quality factor on the irreversible path. This is
-        ``imagecodecs.htj2k_encode``'s ``level``.
+        ``imagecodecs.htj2k_encode``'s ``level``. The step is a fraction
+        of the declared range (``bitspersample``). For float32 it applies
+        to the samples' bit patterns, so only steps up to 1/512, which
+        leave the exponents in place, are taken; larger ones and quality
+        factors raise ValueError, as do levels so fine that OpenJPH's 30
+        magnitude bits do not hold them (100 at over 24 bits).
     rgb : bool, optional
         Apply the component transform (RCT when reversible, ICT when
         not) to components 0..2. ``None`` turns it on for interleaved
@@ -199,7 +206,10 @@ def encode(
         imagecodecs 2026.11.11 reads it (before, it was the number of
         decompositions); clamped to 1-33 and to what the image (or tile)
         size allows. ``None`` keeps OpenJPH's default of 6 (5
-        decompositions).
+        decompositions). With one level, lossless and without the
+        component transform, OpenJPH and imagecodecs corrupt every sample
+        at the lowest value of its range, such as the zeros of an unsigned
+        image; here they are kept.
     reversible : bool, optional
         Force the reversible (5/3) or irreversible (9/7) path. ``None``
         picks reversible exactly when ``level`` asks for no loss.
@@ -209,7 +219,11 @@ def encode(
     tilepart : int, optional
         Tile-part divisions: 1 at resolutions, 2 at components, 3 both.
     block_size : (int, int), optional
-        Code-block ``(width, height)``; default 64 x 64.
+        Code-block ``(width, height)``; default 64 x 64. Powers of two
+        from 4 to 1024 with a product up to 4096. ``(1024, 4)`` raises
+        ValueError when a wavelet band of the image is wider than 1022
+        samples: OpenJPH's encoder overruns a buffer on blocks that wide
+        and writes damaged data.
     prog_order : str, optional
         Progression order, one of LRCP, RLCP, RPCL, PCRL, CPRL.
     profile : str, optional
@@ -220,9 +234,11 @@ def encode(
         imagecodecs name.
     bitspersample : int, optional
         Significant bits per sample written to the codestream, from 1 to
-        the dtype's bit width; ``None`` is the dtype's width. float32
-        takes only 32. A sample outside that many bits raises ValueError
-        (imagecodecs writes it without a check).
+        the dtype's bit width; ``None`` is the dtype's width, and for a
+        lossy encode of 32-bit integers the fewest bits from 17 up that
+        hold the samples. float32 takes only 32. A sample outside that
+        many bits raises ValueError (imagecodecs writes it without a
+        check).
 
     Returns
     -------
@@ -250,6 +266,8 @@ def encode(
         raise OpenJphError(
             f"HTJ2K encode: unsupported dtype {arr.dtype}; expected "
             f"uint8/int8/uint16/int16/uint32/int32/float32")
+    if not arr.dtype.isnative:
+        arr = arr.astype(arr.dtype.newbyteorder("="))
 
     if arr.ndim == 2:
         planar = False
@@ -304,9 +322,24 @@ def encode(
                 f"HTJ2K encode: level={level!r} asks for lossy "
                 f"quantization, which the reversible path does not do; "
                 f"drop reversible=True or the level")
-    if is_float and not is_reversible and qstep <= 0.0:
-        # imagecodecs' minimum step for irreversible float32
-        qstep = 1.0 / 16384.0
+    if is_float and not is_reversible:
+        if qstep <= 0.0 and not qfactor:
+            # imagecodecs' minimum step for irreversible float32
+            qstep = 1.0 / 16384.0
+        if qfactor or qstep > 1.0 / 512.0:
+            # 2**-9 of the 32 bits is one step of a float32's exponent.
+            # Past it values come back wrong by powers of two, infinite
+            # ones included.
+            raise ValueError(
+                f"HTJ2K encode: level={level!r} is too coarse for float32, "
+                f"whose bit patterns are what gets quantized; use a step up "
+                f"to 1/512 (0.00195), or level=None for lossless")
+    if not (is_reversible or is_float) and itemsize == 4 and bitspersample is None:
+        # The step is relative to the declared range: at 32 bits a label
+        # image would be quantized away.
+        lo, hi = int(arr.min()), int(arr.max())
+        bit_depth = max(17, max(hi, -1 - lo).bit_length() + 1 if is_signed
+                        else hi.bit_length())
 
     # rgb=None follows imagecodecs: the transform for interleaved 3- and
     # 4-component integer input only. An explicit rgb=True is honored
@@ -364,6 +397,57 @@ def encode(
     block_w = block_h = 0
     if block_size is not None:
         block_w, block_h = (int(v) for v in block_size)
+    levels = 5 if decomp < 0 else decomp        # OpenJPH's default
+    if not is_reversible:
+        # The magnitude bits the lowest band needs: OpenJPH divides the step
+        # by its gain, about 2 a level. Above 30 it takes a 64-bit path that
+        # has no lossy encoder and calls a null pointer, and above 31 the
+        # exponent no longer fits QCD.
+        if qstep > 0.0:
+            step = qstep
+        elif qfactor >= 97:
+            step = 0.2 * (1.0 - qfactor / 100.0) + 0.7071 * 2.0 ** -bit_depth
+        else:           # below 97 none is finer than 0.006
+            step = 0.006 if qfactor else 2.0 ** -min(16, bit_depth)
+        if levels + 0.5 - math.log2(step) > 30.01:
+            raise ValueError(
+                f"HTJ2K encode: level={level!r} on {bit_depth}-bit samples "
+                f"with {levels} wavelet levels needs more than the 30 "
+                f"magnitude bits OpenJPH has for lossy data; use a larger "
+                f"step (level=99, for example), fewer resolutions, or "
+                f"level=None for lossless")
+    if block_w == 1024:
+        # OpenJPH 0.33's block encoder keeps one entry per pair of columns,
+        # and two more, in arrays of 513: 512 pairs overrun them.
+        band_w = min(tile_w, width) if tile_w and tile_h else width
+        if levels:
+            band_w = (band_w + 1) // 2
+        if band_w > 1022:
+            raise ValueError(
+                f"HTJ2K encode: block_size={tuple(block_size)!r} is not "
+                f"possible for this image: OpenJPH writes damaged data for "
+                f"code-blocks wider than 1022 samples. Use a width of 512 "
+                f"or less, or tiles")
+    # Without a wavelet level OpenJPH has no room for the lowest sample,
+    # unless the component transform adds a bit, or for a uint32 sample
+    # from 2**31 up, and at 1 bit none for the wavelet's rounding; see the
+    # shim. Other images are written as imagecodecs writes them.
+    headroom = is_reversible and bit_depth == 1
+    if is_reversible and levels == 0:
+        if is_float:
+            if (arr.view(np.int32) == -1).any():
+                raise ValueError(
+                    "HTJ2K encode: OpenJPH cannot store a NaN with every "
+                    "bit set without a wavelet level; use resolutions=2 or "
+                    "more on an image of 2 x 2 or larger, or leave "
+                    "resolutions= out")
+        else:
+            lowest = -(1 << (bit_depth - 1)) if is_signed else 0
+            headroom = (
+                headroom
+                or not color_transform and int(arr.min()) == lowest
+                or bit_depth == 32 and not is_signed
+                and int(arr.max()) >= 1 << 31)
     if prog_order is not None:
         if str(prog_order).upper() not in _PROG_ORDERS:
             raise ValueError(
@@ -388,6 +472,7 @@ def encode(
     p.num_decomp = <int> decomp
     p.color_transform = 1 if color_transform else 0
     p.nlt_binary_complement = 1 if is_float else 0
+    p.headroom = 1 if headroom else 0
     p.tile_w = <int> tile_w
     p.tile_h = <int> tile_h
     p.tlm = 1 if tlm else 0
