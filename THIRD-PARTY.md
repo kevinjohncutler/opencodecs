@@ -138,61 +138,107 @@ are original work. Where a comment says a default or a call sequence
 "matches imagecodecs", it documents deliberate behavioral parity so
 output is interchangeable, not shared source.
 
-## 3. Codec libraries linked into the binary wheels
+## 3. Codec libraries bundled into the binary wheels
 
-`bench/build_codec_libs.sh` builds these from upstream source at the
-pinned versions below, and the wheels bundle the resulting shared
-libraries. Licenses are as declared by each upstream project at the
-pinned tag; the authoritative copy is the license file installed with
-each library.
+The table was read from the 0.8.0 wheels themselves: the file lists of
+all 24, and the version each library reports (or, where it reports none,
+the version its package manager shipped on the build date).
+`ci/check_wheel_licenses.py` compares every wheel the workflow builds
+with it, and fails on a bundled library that has no row here for that
+platform.
 
-| Library | Version | License |
+Versions are followed by where the wheel build takes the library from:
+
+* S: built from upstream source by `bench/build_codec_libs.sh` or
+  `bench/build_libjxl.sh`, at the version pinned there.
+* B: Homebrew. C: conda-forge. Neither is pinned: a wheel gets the
+  version current on the day it is built.
+* R: added by the wheel repair tool from the build machine.
+
+"Files" gives the names in the wheel without the `lib` prefix, version,
+hash, and suffix. A dash means the platform's wheels do not contain it.
+
+| Library | License | Linux | macOS | Windows | Files |
+|---|---|---|---|---|---|
+| zlib | Zlib | - | - | 1.3.2 C | zlib |
+| zstd | BSD-3-Clause or GPL-2.0, dual | 1.6.0 S | 1.6.0 S | 1.6.0 S | zstd |
+| xz (liblzma) | 0BSD | 5.8.4 S | 5.8.4 S | 5.8.4 S | lzma |
+| lz4 | BSD-2-Clause (library) | 1.11.1 S | 1.11.1 S | 1.11.1 C | lz4 |
+| snappy | BSD-3-Clause | 1.3.1 S | 1.3.1 B | 1.3.1 C | snappy |
+| brotli | MIT | 1.2.1 S | 1.2.1 B | 1.2.1 S | brotlicommon, brotlidec, brotlienc |
+| giflib | MIT | 6.1.3 S | 6.1.3 B | 6.1.3 C | gif, gif-7 |
+| libdeflate | MIT | 1.27 S | 1.27 B | 1.27 C | deflate |
+| ISA-L | BSD-3-Clause | 2.32.1 S | 2.32.1 B | 2.32.1 C | isal, isa-l |
+| libjpeg-turbo | IJG, BSD-3-Clause, and Zlib | 3.2.1 S | 3.2.2 B | 3.2.2 C | jpeg, jpeg8, turbojpeg |
+| mozjpeg | IJG, BSD-3-Clause, and Zlib | 4.1.5 S | 4.1.5 S | - | turbojpeg |
+| libwebp | BSD-3-Clause | 1.6.0 S | 1.6.0 B | 1.6.0 C | webp, webpdemux, webpmux, sharpyuv |
+| OpenJPEG | BSD-2-Clause | 2.5.4 S | 2.5.4 B | 2.5.4 C | openjp2 |
+| OpenJPH | BSD-2-Clause | 0.33.0 S | 0.33.0 S | 0.33.0 C | openjph |
+| c-blosc2 | BSD-3-Clause | 3.9.2 S | 3.9.2 S | 3.9.2 S | blosc2 |
+| libaom | BSD-2-Clause and AOM patent license | 3.15.3 S | 3.15.3 B | 3.15.3 C | aom |
+| libvmaf | BSD-2-Clause-Patent | - | 3.2.0 B | - | vmaf |
+| dav1d | BSD-2-Clause | 1.5.5 S | 1.5.5 B | 1.5.5 C | dav1d |
+| SVT-AV1 | BSD-3-Clause-Clear and AOM patent license | - | - | 4.3.0 C | svtav1enc |
+| rav1e | BSD-2-Clause | - | - | 0.8.1 C | rav1e |
+| libavif | BSD-2-Clause | 1.4.2 S | 1.4.2 B | 1.4.2 C | avif |
+| libheif | LGPL-3.0-or-later | 1.23.7 S | 1.23.7 B | 1.23.7 C | heif |
+| libde265 | LGPL-3.0-or-later | 1.1.3 S | 1.1.3 B | 1.1.3 C | de265 |
+| x265 | GPL-2.0-or-later | - | 4.4 B | 3.5 C | x265 |
+| libultrahdr | MIT and Apache-2.0 | 2.0.2 S | 2.0.2 B | 2.0.2 C | uhdr |
+| libaec | BSD-2-Clause | 1.1.8 S | 1.1.8 S | 1.1.8 C | aec |
+| LERC | Apache-2.0 | 4.3.1 S | 4.3.1 B | 4.3.0 C | lerc |
+| zfp | BSD-3-Clause | 1.0.1 S | 1.0.1 S | 1.0.1 S | zfp |
+| SZ3 | BSD-3-Clause | 3.4.0 S | 3.4.0 S | 3.4.0 S | sz3c |
+| SPERR | Apache-2.0 | 0.8.5 S | 0.8.5 S | 0.8.5 S | sperr |
+| pcodec | Apache-2.0 | 1.1.0 S | 1.1.0 S | 1.1.0 S | cpcodec |
+| brunsli | MIT | master S | master S | master S | brunslidec-c, brunslienc-c |
+| CharLS | BSD-3-Clause | 2.4.5 S | 2.4.5 B | 2.4.5 C | charls, charls-2-x64 |
+| libjxl | BSD-3-Clause | 0.13.0 S | 0.13.0 B | 0.13.0 C | jxl, jxl_cms, jxl_threads |
+| Highway | Apache-2.0 or BSD-3-Clause, dual | - | 1.4.0 B | 1.4.0 C | hwy |
+| Little CMS | MIT | - | 2.20 B | - | lcms2 |
+| libgomp (GCC) | GPL-3.0-or-later with GCC Runtime Library Exception 3.1 | 8.5.0 R | - | - | gomp |
+| Microsoft C++ and OpenMP runtimes | Microsoft Visual C++ Redistributable terms | - | - | 14.52 R | msvcp140, vcomp140 |
+
+Some components are compiled into those libraries or into our
+extensions, so they do not show as files:
+
+| Component | Inside | License |
 |---|---|---|
-| zlib | 1.4 | zlib |
-| zstd | 1.6.0 | BSD-3-Clause or GPL-2.0, dual |
-| lz4 | 1.11.1 | BSD-2-Clause (library) |
-| snappy | 1.3.1 | BSD-3-Clause |
-| brotli | 1.2.1 | MIT |
-| giflib | 6.1.3 | MIT |
-| libdeflate | 1.27 | MIT |
-| ISA-L | 2.32.1 | BSD-3-Clause |
-| libpng | 1.6.59 | libpng-2.0 |
-| libjpeg-turbo | 3.2.1 | IJG, BSD-3-Clause and zlib |
-| libwebp | 1.6.0 | BSD-3-Clause |
-| openjpeg | 2.5.4 | BSD-2-Clause |
-| OpenJPH | 0.33.0 | BSD-2-Clause |
-| mozjpeg | 4.1.5 | IJG and BSD-3-Clause |
-| c-blosc2 | 3.9.2 | BSD-3-Clause |
-| libaom | 3.15.3 | BSD-2-Clause and AOM patent license |
-| dav1d | 1.5.5 | BSD-2-Clause |
-| SVT-AV1 | 4.3.0 | BSD-3-Clause and AOM patent license |
-| libavif | 1.4.2 | BSD-2-Clause |
-| libde265 | 1.1.3 | LGPL-3.0-or-later |
-| libheif | 1.23.7 | LGPL-3.0-or-later |
-| libultrahdr | 2.0.2 | Apache-2.0 |
-| libaec | 1.1.8 | BSD-2-Clause |
-| lerc | 4.3.1 | Apache-2.0 |
-| zfp | 1.0.1 | BSD-3-Clause |
-| SZ3 | 3.4.0 | BSD-3-Clause |
-| SPERR | 0.8.5 | Apache-2.0 |
-| pcodec | 1.1.0 | Apache-2.0 |
-| brunsli | master | MIT |
-| CharLS | 2.4.5 | BSD-3-Clause |
-| libjxl | 0.13.0 | BSD-3-Clause |
+| jxrlib (libCZI's copy at 75f94a1; conda-forge's 1.1 on Windows) | our `_jpegxr` extension | BSD-2-Clause |
+| zlib-ng 2.3.3, zstd, lz4, and ZFP | c-blosc2 | Zlib, BSD-3-Clause, BSD-2-Clause, and BSD-3-Clause |
+| zlib and libspng | libjpeg-turbo's TurboJPEG library | Zlib, BSD-2-Clause, and libpng-2.0 |
+| brotli | brunsli | MIT |
+| Highway | libjxl, in the Linux wheels | Apache-2.0 or BSD-3-Clause, dual |
+| skcms | libjxl, in the Linux and Windows wheels | BSD-3-Clause |
+| image_io, with modp_b64 | libultrahdr | Apache-2.0, and BSD-3-Clause |
+| libyuv (excerpts) | libavif | BSD-3-Clause |
+| libsvm | libvmaf | BSD-3-Clause |
+| Rust standard library and crates | rav1e and pcodec | MIT, Apache-2.0, BSD-2-Clause, and Unicode-3.0 |
 
-Two notes on this list:
+Licenses are as each upstream project declares them. The wheels carry
+this file and the license texts of the components in section 1, but not
+the license files of the libraries in this section; those are in each
+library's own source release.
 
-**x265 is not in the published wheels; libaom is.** The build script
-enables both by default for local development. The wheel workflow sets
-`ENABLE_X265=0`: x265 is GPL-2.0 and is deliberately excluded, so the
-Linux wheels decode HEIF (via libde265) but do not encode it. libaom
-(BSD-2-Clause with the AOM patent license) is built in, so they encode
-AVIF as well as decode it (via dav1d); until 0.7.2 it was left out too
-and Linux wheels could not encode AVIF. A wheel built locally with the
-defaults contains x265 and is **not** redistributable under BSD-3-Clause
-terms.
+**x265 is in the macOS and Windows wheels, and not in the Linux ones.**
+x265 is GPL-2.0-or-later (its authors also sell a commercial license).
+libheif uses it to encode HEVC. The Linux wheel build sets
+`ENABLE_X265=0`, so those wheels decode HEIF, through libde265, but do
+not encode it. The macOS and Windows wheels take libheif from Homebrew
+and conda-forge, whose builds link x265, and the repair step bundles it
+(`libx265.224.dylib` and `libx265.dll`). Until this was found, this file
+said that no wheel contained it. A wheel that contains x265, one built
+locally with the script's defaults included, is not redistributable
+under BSD-3-Clause terms alone.
 
-**libheif and libde265 are LGPL-3.0-or-later.** They are dynamically
-linked and bundled unmodified. Redistributing these wheels carries the
-LGPL's obligations for those two libraries, including conveying the
-license text and permitting relinking against a modified version.
+**libheif and libde265 are LGPL-3.0-or-later.** They are separate shared
+libraries, loaded dynamically, with no change to their source; the repair
+tools rename the files and rewrite the library names inside them.
+Redistributing these wheels carries the LGPL's obligations for those two
+libraries, including conveying the license text and permitting relinking
+against a modified version. Source for the versions above:
+
+* libheif: <https://github.com/strukturag/libheif/releases/tag/v1.23.7>
+* libde265: <https://github.com/strukturag/libde265/releases/tag/v1.1.3>
+* x265 4.4: <https://github.com/Multicorewareinc/x265/releases/tag/4.4>;
+  3.5: <https://bitbucket.org/multicoreware/x265_git/src/3.5/>
