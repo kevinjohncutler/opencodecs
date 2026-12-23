@@ -869,8 +869,14 @@ def encode(data, *, level: int | None = None,
         err = heif_context_get_encoder_for_format(
             ctx, heif_compression_HEVC, &enc)
         if err.code != 0:
+            # What a libheif built without an HEVC encoder answers; its
+            # own text is only "Unsupported file-type".
             raise HeifError(
-                f'get_encoder_for_format(HEVC): {_text(err)}')
+                'HEIF encode: this build of libheif has no HEVC encoder '
+                f'({_text(err)}); decoding is unaffected. '
+                "backend='imageio' (macOS) and backend='nvvideocodec' "
+                '(NVIDIA) encode in hardware, and AVIF is the nearest '
+                'format with a software encoder here')
 
         if numthreads is not None and int(numthreads) > 0:
             # x265 / kvazaar plugins accept a `threads` int parameter.
