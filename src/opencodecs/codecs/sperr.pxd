@@ -14,6 +14,12 @@ cdef extern from "SPERR_C_API.h" nogil:
     # first byte; SPERR refuses streams of another major version.
     int SPERR_VERSION_MAJOR
 
+
+# A C++ compiler sees these in a namespace. They are C functions, but they
+# throw: std::bad_alloc or std::length_error, when the size a stream declares
+# cannot be allocated, would end the process if nothing caught it.
+cdef extern from "SPERR_C_API.h" namespace "C_API" nogil:
+
     int sperr_comp_2d(
         const void* src,
         int is_float,
@@ -22,7 +28,7 @@ cdef extern from "SPERR_C_API.h" nogil:
         int out_inc_header,
         void** dst,
         size_t* dst_len,
-    )
+    ) except +
 
     int sperr_decomp_2d(
         const void* src,
@@ -30,7 +36,7 @@ cdef extern from "SPERR_C_API.h" nogil:
         int output_float,
         size_t dimx, size_t dimy,
         void** dst,
-    )
+    ) except +
 
     int sperr_comp_3d(
         const void* src,
@@ -41,7 +47,7 @@ cdef extern from "SPERR_C_API.h" nogil:
         size_t nthreads,
         void** dst,
         size_t* dst_len,
-    )
+    ) except +
 
     int sperr_decomp_3d(
         const void* src,
@@ -50,13 +56,13 @@ cdef extern from "SPERR_C_API.h" nogil:
         size_t nthreads,
         size_t* dimx, size_t* dimy, size_t* dimz,
         void** dst,
-    )
+    ) except +
 
     void sperr_parse_header(
         const void* src,
         size_t* dimx, size_t* dimy, size_t* dimz,
         int* is_float,
-    )
+    ) except +
 
     int sperr_trunc_3d(
         const void* src,
@@ -64,7 +70,7 @@ cdef extern from "SPERR_C_API.h" nogil:
         unsigned pct,
         void** dst,
         size_t* dst_len,
-    )
+    ) except +
 
 
 cdef extern from "stdlib.h" nogil:

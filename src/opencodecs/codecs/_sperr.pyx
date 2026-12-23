@@ -1,5 +1,5 @@
 # opencodecs/codecs/_sperr.pyx
-# distutils: language = c
+# distutils: language = c++
 # cython: boundscheck = False
 # cython: wraparound = False
 # cython: cdivision = True
@@ -306,6 +306,16 @@ def _chunk_count(vol, chunk):
     return count
 
 
+def _check_decode_memory(shape, itemsize):
+    """SPERR holds the coefficients in double precision, then the output."""
+    from opencodecs.core.memory import check_memory
+    nvals = 1
+    for n in shape:
+        nvals *= int(n)
+    check_memory(nvals * (8 + itemsize),
+                 f"a SPERR array of shape {tuple(int(n) for n in shape)}")
+
+
 def decode_framed(data, *, int nthreads=0) -> 'np.ndarray':
     """Decode a blob in the framed layout releases up to 0.4.0 wrote
     ('SPRR' preamble + bitstream) to an ndarray."""
@@ -348,6 +358,7 @@ def decode_framed(data, *, int nthreads=0) -> 'np.ndarray':
     else:
         raise SperrError(f"sperr header has invalid ndim={ndim}")
 
+    _check_decode_memory(shape, 4 if is_float else 8)
     out = np.empty(shape, dtype=dtype)
     out_arr = out
 
@@ -357,16 +368,19 @@ def decode_framed(data, *, int nthreads=0) -> 'np.ndarray':
     cdef int isf = int(is_float)
     cdef size_t workers = max(0, nthreads)
 
-    if ndim == 2:
-        with nogil:
-            rc = sperr_decomp_2d(src_ptr, pl, isf, dx, dy, &dst)
-    else:
-        with nogil:
-            rc = sperr_decomp_3d(
-                src_ptr, pl, isf, workers,
-                &out_dimx, &out_dimy, &out_dimz,
-                &dst,
-            )
+    try:
+        if ndim == 2:
+            with nogil:
+                rc = sperr_decomp_2d(src_ptr, pl, isf, dx, dy, &dst)
+        else:
+            with nogil:
+                rc = sperr_decomp_3d(
+                    src_ptr, pl, isf, workers,
+                    &out_dimx, &out_dimy, &out_dimz,
+                    &dst,
+                )
+    except RuntimeError as e:       # a C++ exception other than bad_alloc
+        raise SperrError(f"SPERR decompression failed: {e}") from None
 
     if rc != 0 or dst == NULL:
         if dst != NULL:
@@ -590,16 +604,23 @@ def decode_native(data, *, shape=None, dtype=None, bint header=True,
 
     isf = 1 if want == np.dtype(np.float32) else 0
     workers = <size_t> max(0, nthreads)
-    if ndim == 2:
-        dy = <size_t> shape[0]
-        dx = <size_t> shape[1]
-        with nogil:
-            rc = sperr_decomp_2d(<const void*> &src[offset],
-                                 <size_t> (srcsize - offset), isf, dx, dy, &dst)
-    else:
-        with nogil:
-            rc = sperr_decomp_3d(<const void*> &src[0], <size_t> srcsize, isf,
-                                 workers, &out_dimx, &out_dimy, &out_dimz, &dst)
+    _check_decode_memory(shape, want.itemsize)
+    try:
+        if ndim == 2:
+            dy = <size_t> shape[0]
+            dx = <size_t> shape[1]
+            with nogil:
+                rc = sperr_decomp_2d(
+                    <const void*> &src[offset], <size_t> (srcsize - offset),
+                    isf, dx, dy, &dst)
+        else:
+            with nogil:
+                rc = sperr_decomp_3d(
+                    <const void*> &src[0], <size_t> srcsize, isf, workers,
+                    &out_dimx, &out_dimy, &out_dimz, &dst)
+    except RuntimeError as e:       # a C++ exception other than bad_alloc
+        raise SperrError(f"SPERR decompression failed: {e}") from None
+    if ndim == 3:
         if rc == 0 and (out_dimz, out_dimy, out_dimx) != shape:
             if dst != NULL:
                 free(dst)

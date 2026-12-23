@@ -1,0 +1,26 @@
+Read zeros, not the heap, past the end of a damaged SPECK stream.
+
+SPECK_INT::decode compares the read position with the stream length only
+between coding passes, and Bitstream::rbit checks nothing. A pass over a
+damaged stream can ask for many more bits than the stream declares, up to a
+few per value of the array, and rbit read them from whatever follows the
+buffer. Missing bits now read as 0, which is what SPERR already does for
+the bits a truncated stream lacks. Valid streams are not affected: the new
+test runs once per 64 bits.
+
+--- a/src/Bitstream.cpp
++++ b/src/Bitstream.cpp
+@@ -74,6 +74,13 @@
+ auto sperr::Bitstream::rbit() -> bool
+ {
+   if (m_bits == 0) {
++    if (m_itr == m_buf.end()) {
++      // One coding pass of a damaged stream can ask for more bits than the
++      // stream has; they read as 0, as those missing from a truncated one do.
++      const auto pos = m_buf.size();
++      m_buf.resize(pos + pos / 2 + 1);
++      m_itr = m_buf.begin() + pos;
++    }
+     m_buffer = *m_itr;
+     ++m_itr;
+     m_bits = 64;

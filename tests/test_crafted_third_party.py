@@ -268,3 +268,35 @@ def test_webp_animation_canvas():
     assert (done.returncode, done.stdout.strip()) == (0, "2")
     _refused("_webp", "m.decode_animation(data)", stream, "MemoryError",
              "at least 64 GiB", _ONE_GIB)
+
+
+# ---- SPERR ----
+
+# A 16 x 16 float32 slice.
+SPERR = _unpack(
+    "c-mu75MW?n0O1A(5K!=O*dQ)&{Nsi~I|V^Tun@z4d%h3<-BnjliZWdjwUsM&>Uw3FgYFZA"
+    "1SNfVc5Gba008|X6C3")
+
+
+def test_sperr_array_larger_than_memory():
+    stream = _patched(SPERR, 2, struct.pack("<II", 2**17, 2**17))
+    _refused("_sperr", "m.decode_native(data)", stream, "MemoryError",
+             "at least", _ONE_GIB)
+
+
+def test_sperr_cpp_exception_is_caught():
+    # Without the memory check: std::length_error or std::bad_alloc, thrown
+    # through SPERR's C functions, ended the process.
+    stream = _patched(SPERR, 2, struct.pack("<II", 2**32 - 1, 2**32 - 1))
+    code = """
+from opencodecs.codecs import _sperr as m
+from opencodecs.core import memory
+memory.physical_memory = lambda: None
+try:
+    m.decode_native(data)
+except (m.SperrError, MemoryError) as e:
+    print("caught")
+"""
+    pytest.importorskip("opencodecs.codecs._sperr")
+    done = _child(code, stream)
+    assert (done.returncode, done.stdout.strip()) == (0, "caught"), done.stderr[-800:]

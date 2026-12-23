@@ -1660,7 +1660,7 @@ extensions = [
         libraries=["SPERR"],
         define_macros=[("NPY_NO_DEPRECATED_API", "NPY_1_7_API_VERSION")],
         extra_link_args=_cache_rpath("sperr"),
-        language="c",
+        language="c++",
     ),
     # ZFP (lossy floating-point compression): system libzfp. The
     # per-user cache prefix (brew's bottle is ~17% slower than a
@@ -1968,6 +1968,9 @@ _EXTRA_OPTIMIZATION = {
     # transpose at -O2. clang vectorizes at -O2 (arm64 macOS measured
     # 6-10x faster than NumPy), so this only moves gcc.
     "opencodecs.codecs._bytetools": _O3,
+    # SPERR's C functions throw C++ exceptions, which setuptools' /EHsc
+    # tells MSVC extern "C" functions never do.
+    "opencodecs.codecs._sperr": {"msvc": ["/EHsc-"]},
     # The fused decode calls run the byte-plane loop in byteplanes.h,
     # whose restrict pointers let clang vectorize it; gcc also needs -O3
     # for the reason above.
