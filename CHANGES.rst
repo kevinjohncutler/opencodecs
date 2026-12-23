@@ -10,6 +10,131 @@ Versions follow the same ``YYYY.M.D`` cadence as upstream when we
 publish; the entries below cluster work by date rather than by
 release because most of it has shipped continuously to ``main``.
 
+0.8.1 (unreleased)
+------------------
+
+A security release: 0.8.0 with fixes for files that could run code, read
+other files, or corrupt memory, and for encoders that stored wrong samples.
+It has no new features. Upgrade if you open files that you did not make
+yourself, or if you use the Windows wheels. If you wrote JPEG 2000, HTJ2K, or
+LERC data with an earlier version, read "Check your files" below.
+
+Security: code execution
+
+- Zarr: an array could name a numcodecs codec that runs code (``pickle``).
+  Only codecs that transform bytes and numbers run now. This affected 0.2.0
+  to 0.8.0, together with a numcodecs release that does not refuse it by
+  itself (0.15.2, 0.16.6, and 0.17.1 do; 0.17.0 does not). Other codecs,
+  plugins among them, need the new ``allow_codecs=("name",)`` of
+  ``OmeZarrArray`` and ``OmeZarrPyramidDataset``. Arrays of Python objects
+  are refused.
+- Blosc2: a crafted Blosc2 or B2ND file could load code from the current
+  directory. Zarr, N5, and MRCZ data with Blosc compression was affected too.
+  The c-blosc2 in the wheels is built without its plugin loader, and
+  opencodecs checks which codecs and filters a file names before c-blosc2
+  sees it.
+- HEIF on Windows: the libheif in the Windows wheels loaded every library in
+  a fixed folder on drive D:, the first time the codec was used. Plugins are
+  loaded only from ``LIBHEIF_PLUGIN_PATH`` now.
+- ``cms`` on macOS loaded a Little CMS library from the current directory in
+  place of the installed one. On Windows, ``cms`` and ``backend="imageio"``
+  loaded a library at a fixed path on the current drive.
+- An installed package no longer looks for its extensions in a ``build``
+  folder above it.
+
+Security: other files, and the network
+
+- NRRD, HDF5, EMD, Imaris, Zarr, OME-Zarr, and NDTiff readers no longer
+  follow a name in the data to a file outside the dataset's folder. NRRD,
+  HDF5, EMD, and Imaris take ``allow_external=True`` for files you trust.
+- Windows: a crafted HDF5, EMD, or Imaris file could make Windows connect to
+  another computer that the file names. Such names are refused before
+  anything is opened.
+- DICOMweb, Zarr over HTTP, and whole-file downloads no longer send your
+  headers, which usually hold credentials, to another server after a
+  redirect. A redirect to a loopback or link-local address, such as a cloud
+  machine's metadata service, is an error, and only ``http`` and ``https``
+  URLs are opened.
+
+Security: damaged and crafted files
+
+- The decoders for JPEG XR, FITS (H-compress and PLIO), B2ND, ZFP, TIFF,
+  HEIF, SPERR, BMP, and Radiance HDR, and ``jpeg_transcode`` and
+  ``jpeg_merge``, no longer read or write outside their buffers.
+- A Blosc2 chunk of about 40 bytes could crash the process, also in a Zarr
+  array. Chunks of bytes that were never written read as zeros instead of
+  stray memory.
+- A crafted LERC file of version 6 could free memory twice. The LERC in the
+  Linux and macOS wheels is patched; the one in the Windows wheels is not.
+- A small TIFF, LZ4, HTJ2K, JPEG XR, or SPERR file can no longer claim an
+  image that its data, or the machine's memory, cannot hold. Counting the
+  frames of a WebP file no longer allocates the canvas.
+
+**Check your files: some were stored wrongly**
+
+These are not security problems. Upgrading does not repair files that you
+already have.
+
+*JPEG 2000 and HTJ2K, on all platforms.* Earlier versions could store wrong
+samples in lossless files, without an error. TIFF files with JPEG 2000
+compression are affected too.
+
+- Lossless ``jpeg2k`` of RGB images where strong opposite colors meet. This
+  happened with the default options, unless you gave ``mct=False``. Large
+  parts of the image are wrong: a magenta square on green lost 99% of its
+  samples.
+- Lossless ``jpeg2k`` of uint32, such as masks and label images: zeros come
+  back as 1 or 2**26, and smooth images are off by one.
+- Lossy ``jpeg2k`` of 32-bit integers: values are off by up to 2**25.
+- ``htj2k`` with ``resolutions=1`` or ``num_decomp=0``, or of images one pixel
+  high or wide: the lowest value comes back as the middle one, so black turns
+  gray.
+- ``htj2k`` with ``block_size=(1024, 4)`` for images wider than 2044 pixels,
+  with ``bitspersample=1`` for noisy images, and lossy for 32-bit integers or,
+  with coarse settings, float32.
+- Big-endian arrays, for example from FITS files, in both codecs: the bytes
+  of every sample are swapped.
+
+Images of 8 and 16 bits in your machine's byte order, encoded without
+options, are affected only in the first case. Compare such files with the
+source, or encode the source again; most of them open without an error, so
+opening them proves nothing. They cannot be repaired without the source, with
+one exception: for lossless gray images from big-endian arrays, ``byteswap()``
+of the decoded array restores the values, except 32-bit ones in ``jpeg2k``.
+The encoders now store such images correctly or raise an error.
+
+*LERC on macOS, next to an older imagecodecs.* If a program loaded
+imagecodecs 2026.3.6 (the newest for Python 3.11) before it wrote LERC data
+with opencodecs, the data can be damaged, without an error. It does not matter
+whether the program imported imagecodecs itself, or another package, such as
+tifffile, did. Decode the LERC data you wrote in such a program, and encode
+the source again where that fails. In the other order imagecodecs crashed, and
+SPERR crashed in both. The LERC and SPERR in the macOS and Linux wheels are
+separate from any other copy now. A build from source against Homebrew's LERC
+is not.
+
+What may break:
+
+- Zarr arrays that use numcodecs plugins need ``allow_codecs=``.
+- NRRD headers whose data file is an absolute path, or leads through a parent
+  folder, need ``allow_external=True``. So do HDF5, EMD, and Imaris files with
+  external storage, or with links to files outside their folder. In a file
+  read from memory or a URL, such data is always an error, as are NDTiff and
+  OME-Zarr data outside the dataset's folder.
+- Blosc2 data compressed with a plugin codec is refused, even if the plugin is
+  installed. opencodecs never wrote such data. MRCZ files are read without the
+  ``blosc2`` package.
+- An uncompressed TIFF whose strips are too short raises an error. It used to
+  return partly random pixels.
+- B2ND frames of 9 to 16 dimensions are refused.
+- Some JPEG 2000 and HTJ2K encodes that stored wrong samples now raise: 32-bit
+  integers that OpenJPEG cannot hold, ``block_size=(1024, 4)`` for wide images,
+  and coarse lossy settings for float32. The error names settings that work.
+- Headers are not sent on when a server redirects to another scheme, host, or
+  port, so a redirect from ``http`` to ``https`` on one host drops them: use
+  the ``https`` URL. DICOMweb, N5, and whole-file downloads no longer go
+  through an opener set with ``urllib.request.install_opener``.
+
 0.8.0 (2026-12-19)
 ------------------
 
