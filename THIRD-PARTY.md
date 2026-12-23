@@ -216,9 +216,10 @@ extensions, so they do not show as files:
 | Rust standard library and crates | rav1e and pcodec | MIT, Apache-2.0, BSD-2-Clause, and Unicode-3.0 |
 
 Licenses are as each upstream project declares them. The wheels carry
-this file and the license texts of the components in section 1, but not
-the license files of the libraries in this section; those are in each
-library's own source release.
+this file, the license texts of the components in section 1, and the
+ones under `licenses/` (libheif and libde265), but not the license files
+of the other libraries in this section; those are in each library's own
+source release.
 
 **x265 is in the macOS and Windows wheels, and not in the Linux ones.**
 x265 is GPL-2.0-or-later (its authors also sell a commercial license).

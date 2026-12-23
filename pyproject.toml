@@ -15,7 +15,7 @@ license = "BSD-3-Clause"
 # Ship the project license and the third-party inventory in both the
 # sdist and the wheel. THIRD-PARTY.md matters for the wheel in
 # particular: the bundled codec libraries carry their own terms.
-license-files = ["LICENSE", "THIRD-PARTY.md", "3rdparty/*/LICENSE", "3rdparty/*/License.txt"]
+license-files = ["LICENSE", "THIRD-PARTY.md", "3rdparty/*/LICENSE", "3rdparty/*/License.txt", "licenses/*.txt"]
 authors = [{ name = "Kevin Cutler" }]
 dependencies = ["numpy>=1.25", "platformdirs>=4"]
 
