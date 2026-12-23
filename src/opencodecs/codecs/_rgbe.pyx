@@ -116,6 +116,8 @@ def encode(arr, *, header=None, rle=None) -> bytes:
             f"got shape {np.shape(contig)} dtype {contig.dtype}"
         )
 
+    if contig.shape[0] > 0x7FFFFFFF or contig.shape[1] > 0x7FFFFFFF:
+        raise ValueError(f"rgbe encode: image too large {np.shape(contig)}")
     height = <int> contig.shape[0]
     width = <int> contig.shape[1]
     if height <= 0 or width <= 0:
@@ -147,7 +149,8 @@ def encode(arr, *, header=None, rle=None) -> bytes:
         else:
             with nogil:
                 rc = RGBE_WritePixels(
-                    stream, <const float*> contig.data, width * height,
+                    stream, <const float*> contig.data,
+                    <size_t> width * <size_t> height,
                 )
         if rc != RGBE_RETURN_SUCCESS:
             raise RgbeError(f"RGBE_WritePixels returned {rc}")
@@ -338,7 +341,7 @@ def _decode_headerless(const unsigned char[::1] src, out):
             f"rgbe decode: out= shape {out.shape} is not (..., W, 3)")
     out_arr = out
     scan_w = <int> out.shape[out.ndim - 2]
-    scan_n = <int> (out.size // (3 * scan_w))
+    scan_n = <int> (out.size // 3 // scan_w)
     if srcsize < 1:
         raise RgbeError("rgbe decode: stream too short")
     stream = rgbe_stream_new(<size_t> srcsize, <char*> &src[0])

@@ -269,3 +269,20 @@ def test_bmp_row_size_does_not_wrap():
                 refuses(_bmp.BmpEncodeError, _bmp.decode_bgra32_to_rgba,
                         bytes(64), width, 1, top_down)
     """)
+
+
+@pytest.mark.skipif(sys.maxsize < 2**32, reason="needs a 64-bit address space")
+def test_rgbe_pixel_count_does_not_wrap():
+    # 65536 * 65536 is 0 in 32 bits: no pixel was read, and the array came
+    # back as allocated. Where that much memory is refused outright, the
+    # allocation error is as good an answer.
+    _need("_rgbe")
+    _child("""
+        from opencodecs.codecs import _rgbe
+        for size, pixels in (("-Y 65536 +X 65536", 0),
+                             ("-Y 1073741825 +X 4", 4),
+                             ("-Y 131072 +X 32768", 0)):
+            refuses((_rgbe.RgbeError, MemoryError), _rgbe.decode,
+                    b"#?RADIANCE\\nFORMAT=32-bit_rle_rgbe\\n\\n"
+                    + size.encode() + b"\\n" + bytes(4 * pixels))
+    """)

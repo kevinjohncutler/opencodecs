@@ -104,14 +104,14 @@ int
 RGBE_WritePixels(
     rgbe_stream_t *fp,
     const float *data,
-    int numpixels
+    size_t numpixels
 );
 
 int
 RGBE_ReadPixels(
     rgbe_stream_t *fp,
     float *data,
-    int numpixels
+    size_t numpixels
 );
 
 /* read or write run length encoded files */

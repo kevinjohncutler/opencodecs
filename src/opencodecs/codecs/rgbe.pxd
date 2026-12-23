@@ -51,10 +51,10 @@ cdef extern from "rgbe.h" nogil:
     )
 
     int RGBE_WritePixels(
-        rgbe_stream_t* fp, const float* data, int numpixels
+        rgbe_stream_t* fp, const float* data, size_t numpixels
     )
     int RGBE_ReadPixels(
-        rgbe_stream_t* fp, float* data, int numpixels
+        rgbe_stream_t* fp, float* data, size_t numpixels
     )
 
     int RGBE_WritePixels_RLE(

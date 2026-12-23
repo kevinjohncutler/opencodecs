@@ -52,6 +52,8 @@ Modifications by the opencodecs authors:
 - Read the FORMAT value as Radiance's formatval (header.c) does:
   whitespace after "FORMAT=" is skipped and the value ends at the next
   whitespace, so "FORMAT= 32-bit_rle_rgbe" is the RGBE format.
+- Count flat pixels in size_t: width * height in int wrapped, so a header
+  naming 65536 x 65536 pixels read none and reported success.
 
 http://www.graphics.cornell.edu/online/formats/rgbe/
 
@@ -431,7 +433,7 @@ int
 RGBE_WritePixels(
     rgbe_stream_t *fp,
     const float *data,
-    int numpixels)
+    size_t numpixels)
 {
     unsigned char rgbe[4];
 
@@ -454,7 +456,7 @@ int
 RGBE_ReadPixels(
     rgbe_stream_t *fp,
     float *data,
-    int numpixels)
+    size_t numpixels)
 {
     unsigned char rgbe[4];
 
@@ -553,12 +555,12 @@ RGBE_WritePixels_RLE(
 
     if ((scanline_width < 8) || (scanline_width > 0x7fff))
         /* run length encoding is not allowed so write flat */
-        return RGBE_WritePixels(fp, data, scanline_width * num_scanlines);
+        return RGBE_WritePixels(fp, data, (size_t)scanline_width * (size_t)num_scanlines);
     buffer =
         (unsigned char *)malloc(sizeof(unsigned char) * 4 * scanline_width);
     if (buffer == NULL)
         /* no buffer space so write flat */
-        return RGBE_WritePixels(fp, data, scanline_width * num_scanlines);
+        return RGBE_WritePixels(fp, data, (size_t)scanline_width * (size_t)num_scanlines);
     while (num_scanlines-- > 0) {
         rgbe[0] = 2;
         rgbe[1] = 2;
@@ -614,7 +616,7 @@ RGBE_ReadPixels_RLE(
 
     if ((scanline_width < 8) || (scanline_width > 0x7fff))
         /* run length encoding is not allowed so read flat */
-        return RGBE_ReadPixels(fp, data, scanline_width * num_scanlines);
+        return RGBE_ReadPixels(fp, data, (size_t)scanline_width * (size_t)num_scanlines);
     scanline_buffer = NULL;
     /* read in each successive scanline */
     while (num_scanlines > 0) {
@@ -630,7 +632,7 @@ RGBE_ReadPixels_RLE(
             return RGBE_ReadPixels(
                 fp,
                 data,
-                scanline_width * num_scanlines - 1
+                (size_t)scanline_width * (size_t)num_scanlines - 1
             );
         }
         if ((((int)rgbe[2]) << 8 | rgbe[3]) != scanline_width) {
