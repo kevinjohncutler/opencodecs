@@ -1352,7 +1352,7 @@ static int oc_same_coding(const uint8_t *a, const oc_seg *sa, int na,
 /* Split entropy-coded data at restart markers, stopping at EOI. Returns
  * the number of intervals written to iv (or counted, if iv is NULL), or
  * -1 for a marker that cannot appear inside one scan. */
-static long oc_intervals(const uint8_t *d, size_t n, oc_iv *iv)
+static long oc_intervals(const uint8_t *d, size_t n, oc_iv *iv, long cap)
 {
     const uint8_t *p = d, *end = d + n, *start = d;
     long k = 0;
@@ -1368,6 +1368,8 @@ static long oc_intervals(const uint8_t *d, size_t n, oc_iv *iv)
         }
         if (m >= 0xD0 && m <= 0xD7) {
             if (iv) {
+                if (k >= cap)
+                    return -1;
                 iv[k].p = start;
                 iv[k].n = (size_t)(q - start);
             }
@@ -1382,6 +1384,8 @@ static long oc_intervals(const uint8_t *d, size_t n, oc_iv *iv)
         return -1;
     }
     if (iv) {
+        if (k >= cap)
+            return -1;
         iv[k].p = start;
         iv[k].n = (size_t)(end - start);
     }
@@ -1618,7 +1622,7 @@ long long oc_jt_merge(const oc_jt_input *in, oc_jt_alloc alloc, void *actx,
         long rows_here = i / in->cols == in->rows - 1
                          ? (last_h + mcu_h - 1) / mcu_h : th_mcus;
         long want = ri ? (tw_mcus * rows_here + ri - 1) / ri : 1;
-        ncount[i] = oc_intervals(data[i], dlen[i], NULL);
+        ncount[i] = oc_intervals(data[i], dlen[i], NULL, 0);
         if (ncount[i] < 0) {
             snprintf(msg, OC_JT_MSG_LEN, "tile %d holds a marker other than "
                      "a restart marker in its entropy-coded data, so it "
@@ -1655,7 +1659,15 @@ long long oc_jt_merge(const oc_jt_input *in, oc_jt_alloc alloc, void *actx,
             long per_row = in->cols > 1 ? tw_mcus / ri : 0;
             for (j = 0; j < in->cols; j++) {
                 int t = i * in->cols + j;
-                oc_intervals(data[t], dlen[t], tmp + (size_t)j * maxc);
+                /* The tiles are the caller's memory, which another thread
+                   may be writing. */
+                if (oc_intervals(data[t], dlen[t], tmp + (size_t)j * maxc,
+                                 ncount[t]) != ncount[t]) {
+                    free(tmp);
+                    snprintf(msg, OC_JT_MSG_LEN, "tile %d changed while it "
+                             "was being joined", t);
+                    goto done;
+                }
             }
             if (in->cols == 1) {
                 memcpy(ivs + k, tmp, sizeof(oc_iv) * (size_t)ncount[i]);

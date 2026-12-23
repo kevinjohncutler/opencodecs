@@ -390,3 +390,34 @@ def test_rgbe_writes_colors_without_a_byte_as_the_nearest_one():
         assert np.array_equal(got[[0, 1, 3]], want[[0, 1, 3]])
         assert np.all(got[2, :, 0] == 0)
     """)
+
+
+def test_jpeg_merge_of_tiles_another_thread_is_editing():
+    # The tiles are scanned for restart markers twice, and the second scan
+    # must not write more intervals than the first one counted.
+    _jpeg_child("""
+        import threading
+        still = jpeg(64, 64)
+        whole = merge([still, still], tiles=(2, 1))
+        tiles = [bytearray(still), bytearray(still)]
+        i = len(still) // 2
+        stop = threading.Event()
+
+        def edit():
+            while not stop.is_set():
+                tiles[0][i:i + 40] = b"\\xff\\xd0" * 20
+                tiles[0][i:i + 40] = still[i:i + 40]
+
+        t = threading.Thread(target=edit)
+        t.start()
+        try:
+            for _ in range(2000):
+                try:
+                    merge(tiles, tiles=(2, 1))
+                except (ValueError, JpegError):
+                    pass
+        finally:
+            stop.set()
+            t.join()
+        assert merge([bytes(x) for x in tiles], tiles=(2, 1)) == whole
+    """)
