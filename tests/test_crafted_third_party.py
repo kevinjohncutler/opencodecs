@@ -189,3 +189,27 @@ def test_jpegxr_fixtures_decode():
     assert not jxr.decode(JXR_GRAY).any()
     assert jxr.decode(JXR_RGBA).shape == (16, 16, 4)
     assert not jxr.decode(JXR_RGBA).any()
+
+
+# ---- HEIF ----
+
+# A 16 x 16 RGB image of zeros.
+HEIC = _unpack(
+    "c-muNV30{GsVvAy&8%Pmg51nBLl8SRGck>UfiWvLwIq=N0u(b+a*CjAhJwuG5(YG&l$n#C"
+    "3}U!AFfalk5HR*ZXpk%rD`#frrGa@MQBfc#l?lqrC`&d3G5HEIOLE~#US$>(6#(henFY!D"
+    "K)M{L%$bpe1IV0b0a7IQf#J{pA3qov_?Z)cI>a3qc^Loy2Pt3%t6&By*~R3L2$a)uVq`>>"
+    "n7|^Su<35-<(NAxCK3WbF~$iX34w+rpmGiu#)HKY1`<Fa29eC-f>fwK9H3YuIVTb1Gy$kn"
+    "!Sw(C|1SV(CKwG8FUYLO1ZiaE-~hQ>JhLDd7No#XVrgVzX$CU2a#IpPAu6ZAxSmBw$mhWi"
+    "7Qf_wFGE5Z71q4iQnK*Gbb-mcvkm|N#+p=p")
+
+
+@pytest.mark.parametrize("width, height", [(16, 65536), (2**31 - 1, 16)])
+def test_heif_aperture_beyond_coded_image(width, height):
+    at = HEIC.index(b"clap") + 4
+    stream = _patched(HEIC, at, struct.pack(">IIII", width, 1, height, 1))
+    _refused("_heif", "m.decode(data)", stream, "HeifError", "coded image")
+
+
+def test_heif_error_text_that_is_not_utf8():
+    stream = _patched(HEIC, HEIC.index(b"hvc1"), b"\xf0\xffc1")
+    _refused("_heif", "m.decode(data)", stream, "HeifError")

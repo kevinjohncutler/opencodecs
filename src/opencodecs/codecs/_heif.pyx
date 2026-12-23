@@ -34,6 +34,7 @@ from heif cimport (
     heif_image_handle_has_alpha_channel,
     heif_image_handle_get_luma_bits_per_pixel,
     heif_decode_image, heif_image, heif_image_release,
+    heif_image_get_width, heif_image_get_height,
     heif_image_get_plane_readonly, heif_image_get_plane,
     heif_image_create, heif_image_add_plane,
     heif_colorspace_RGB, heif_colorspace_monochrome,
@@ -123,6 +124,11 @@ _source_reader.seek = _source_seek
 _source_reader.wait_for_file_size = _source_size
 
 
+cdef str _text(heif_error err):
+    """An error message; libheif quotes the file's own bytes in some."""
+    return err.message.decode('utf-8', 'replace')
+
+
 cdef _ensure_init():
     global _heif_initialized
     if _heif_initialized:
@@ -180,7 +186,7 @@ def frame_count(data) -> int:
                 ctx, &src[0], srcsize, NULL)
         if err.code != 0:
             raise HeifError(
-                f'heif_context_read_from_memory: {err.message.decode()}')
+                f'heif_context_read_from_memory: {_text(err)}')
         n = heif_context_get_number_of_top_level_images(ctx)
         return int(n)
     finally:
@@ -438,13 +444,13 @@ def _decode(data, numthreads, out, index, photometric, _info):
                 ctx, &src[0], srcsize, NULL)
         if err.code != 0:
             raise HeifError(
-                f'heif_context_read_from_memory: {err.message.decode()}')
+                f'heif_context_read_from_memory: {_text(err)}')
 
         if index is None:
             err = heif_context_get_primary_image_handle(ctx, &handle)
             if err.code != 0:
                 raise HeifError(
-                    f'get_primary_image_handle: {err.message.decode()}')
+                    f'get_primary_image_handle: {_text(err)}')
         else:
             # A HEIF holds a set of top-level images, one of which is
             # primary. A burst, a Live Photo's stills, a depth capture:
@@ -471,7 +477,7 @@ def _decode(data, numthreads, out, index, photometric, _info):
             err = heif_context_get_image_handle(ctx, wanted, &handle)
             if err.code != 0:
                 raise HeifError(
-                    f'get_image_handle({idx}): {err.message.decode()}')
+                    f'get_image_handle({idx}): {_text(err)}')
 
         width = heif_image_handle_get_width(handle)
         height = heif_image_handle_get_height(handle)
@@ -549,7 +555,21 @@ def _decode(data, numthreads, out, index, photometric, _info):
         if hasattr(data, "raise_error"):
             data.raise_error()
         if err.code != 0:
-            raise HeifError(f'heif_decode_image: {err.message.decode()}')
+            raise HeifError(f'heif_decode_image: {_text(err)}')
+
+        # width and height come from the file's boxes (ispe, and clap when
+        # it is cropped); the planes have the size that was decoded. In a
+        # damaged file the planes can be smaller, and the rows are copied
+        # out by the declared size.
+        for channel in ((heif_channel_Y, heif_channel_Alpha)[:channels]
+                        if monochrome else (heif_channel_interleaved,)):
+            coded_width = heif_image_get_width(img, channel)
+            coded_height = heif_image_get_height(img, channel)
+            if coded_width < width or coded_height < height:
+                raise HeifError(
+                    f'heif decode: the file declares a {width} x {height} '
+                    f'image, but the coded image is {coded_width} x '
+                    f'{coded_height}')
 
         shape[0] = height
         shape[1] = width
@@ -850,7 +870,7 @@ def encode(data, *, level: int | None = None,
             ctx, heif_compression_HEVC, &enc)
         if err.code != 0:
             raise HeifError(
-                f'get_encoder_for_format(HEVC): {err.message.decode()}')
+                f'get_encoder_for_format(HEVC): {_text(err)}')
 
         if numthreads is not None and int(numthreads) > 0:
             # x265 / kvazaar plugins accept a `threads` int parameter.
@@ -875,7 +895,7 @@ def encode(data, *, level: int | None = None,
         err = heif_image_create(
             width, height, colorspace, chroma, &img)
         if err.code != 0:
-            raise HeifError(f'heif_image_create: {err.message.decode()}')
+            raise HeifError(f'heif_image_create: {_text(err)}')
 
         if monochrome:
             err = heif_image_add_plane(
@@ -887,7 +907,7 @@ def encode(data, *, level: int | None = None,
             err = heif_image_add_plane(
                 img, heif_channel_interleaved, width, height, actual_bit_depth)
         if err.code != 0:
-            raise HeifError(f'heif_image_add_plane: {err.message.decode()}')
+            raise HeifError(f'heif_image_add_plane: {_text(err)}')
 
         # Attach NCLX color profile (writes a colr box to the HEIF container).
         if cp >= 0:
@@ -898,22 +918,22 @@ def encode(data, *, level: int | None = None,
                 nclx, <uint16_t> cp)
             if err.code != 0:
                 raise HeifError(
-                    f'nclx set_color_primaries({cp}): {err.message.decode()}')
+                    f'nclx set_color_primaries({cp}): {_text(err)}')
             err = heif_nclx_color_profile_set_transfer_characteristics(
                 nclx, <uint16_t> tc)
             if err.code != 0:
                 raise HeifError(
-                    f'nclx set_transfer({tc}): {err.message.decode()}')
+                    f'nclx set_transfer({tc}): {_text(err)}')
             err = heif_nclx_color_profile_set_matrix_coefficients(
                 nclx, <uint16_t> mc)
             if err.code != 0:
                 raise HeifError(
-                    f'nclx set_matrix({mc}): {err.message.decode()}')
+                    f'nclx set_matrix({mc}): {_text(err)}')
             nclx.full_range_flag = 1
             err = heif_image_set_nclx_color_profile(img, nclx)
             if err.code != 0:
                 raise HeifError(
-                    f'heif_image_set_nclx_color_profile: {err.message.decode()}')
+                    f'heif_image_set_nclx_color_profile: {_text(err)}')
 
         # Attach raw ICC profile if the caller supplied one. ICC and
         # NCLX can coexist on a HEIF (NCLX describes the working color
@@ -930,7 +950,7 @@ def encode(data, *, level: int | None = None,
             if err.code != 0:
                 raise HeifError(
                     f'heif_image_set_raw_color_profile: '
-                    f'{err.message.decode()}')
+                    f'{_text(err)}')
 
         if monochrome:
             # One plane per sample: gray into Y, alpha into Alpha.
@@ -961,7 +981,7 @@ def encode(data, *, level: int | None = None,
             err = heif_context_encode_image(ctx, img, enc, NULL, &handle)
         if err.code != 0:
             raise HeifError(
-                f'heif_context_encode_image: {err.message.decode()}')
+                f'heif_context_encode_image: {_text(err)}')
 
         wbuf.data = NULL
         wbuf.cap = 0
@@ -975,7 +995,7 @@ def encode(data, *, level: int | None = None,
             raise destination.error
         if err.code != 0:
             free(wbuf.data)
-            raise HeifError(f'heif_context_write: {err.message.decode()}')
+            raise HeifError(f'heif_context_write: {_text(err)}')
 
         if destination is not None:
             return None
