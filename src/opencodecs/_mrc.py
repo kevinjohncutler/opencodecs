@@ -190,27 +190,24 @@ class MrcStream(ArrayReader):
         if not raw:
             raise MrcError("mrc: MRCZ file has no compressed payload")
         try:
-            import blosc2
+            from .codecs._blosc2 import decode
         except ImportError:                              # pragma: no cover
             raise MrcError(
-                "mrc: reading MRCZ needs blosc2; install opencodecs[blosc]"
-            ) from None
+                "mrc: reading MRCZ needs the _blosc2 extension, which this "
+                "build does not have") from None
         chunks, off = [], 0
         while off < len(raw):
-            try:
-                nbytes, cbytes, _ = blosc2.get_cbuffer_sizes(raw[off:])
-            except Exception as exc:                     # noqa: BLE001
+            # A blosc header is 16 bytes at least, and ends with the size
+            # of the compressed chunk, which counts the header.
+            cbytes = int.from_bytes(raw[off + 12:off + 16], "little", signed=True)
+            if cbytes < 16:
                 raise MrcError(
-                    f"mrc: MRCZ payload is not a blosc frame at offset "
-                    f"{off}: {exc}") from None
-            if cbytes <= 0:
-                break
+                    f"mrc: MRCZ payload is not a blosc frame at offset {off}")
             try:
-                chunks.append(blosc2.decompress(raw[off:off + cbytes]))
+                chunks.append(decode(raw[off:off + cbytes]))
             except Exception as exc:                     # noqa: BLE001
-                # blosc raises its own RuntimeError on a short or corrupt
-                # frame; surface it as an MRC problem so a caller can
-                # catch one exception type for one file.
+                # Surface a short or corrupt frame as an MRC problem, so a
+                # caller can catch one exception type for one file.
                 raise MrcError(
                     f"mrc: MRCZ frame at offset {off} failed to "
                     f"decompress: {exc}") from None

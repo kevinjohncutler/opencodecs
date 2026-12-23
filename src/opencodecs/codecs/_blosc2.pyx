@@ -246,6 +246,9 @@ def encode(data, *, level: int | None = None,
         compcode = 5                            # BLOSC_ZSTD
     elif isinstance(codec, str):
         compcode = blosc2_compname_to_compcode(codec.lower().encode())
+        # A Zarr array's own metadata can be where the name comes from.
+        if not oc_blosc2_codec_built_in(compcode):
+            compcode = -1
     else:
         compcode = int(codec)
         if compcode not in (0, 1, 2, 4, 5):     # BLOSCLZ LZ4 LZ4HC ZLIB ZSTD
@@ -331,6 +334,23 @@ def encode(data, *, level: int | None = None,
     return out[:ret]
 
 
+cdef extern from "blosc2_guard.h" nogil:
+    int oc_blosc2_codec_built_in(int codec)
+    int oc_blosc2_foreign(const uint8_t* h, size_t n)
+    bint oc_blosc2_uninit(const uint8_t* h, size_t n)
+    bint oc_blosc2_hollow(const uint8_t* h, size_t n)
+
+
+cdef int _refuse_foreign(const uint8_t* src, size_t n) except -1:
+    """Raise for a chunk whose decoding would have c-blosc2 load a plugin."""
+    cdef int named = oc_blosc2_foreign(src, n)
+    if named:
+        what = f'codec {named - 1}' if named > 0 else f'filter {-named}'
+        raise Blosc2Error(f'blosc2 chunk needs plugin {what}, which '
+                          f'opencodecs does not load')
+    return 0
+
+
 cdef int _decompress_threaded(
     const void* src_ptr, int32_t srcsize, void* dst_ptr,
     int32_t nbytes, int nthreads,
@@ -346,6 +366,13 @@ cdef int _decompress_threaded(
     cdef blosc2_dparams dparams
     cdef blosc2_context* dctx = NULL
     cdef int ret
+    _refuse_foreign(<const uint8_t*> src_ptr, srcsize)
+    if oc_blosc2_hollow(<const uint8_t*> src_ptr, srcsize):
+        raise Blosc2Error('blosc2 chunk has blocks but no bytes')
+    # c-blosc2 leaves the destination of a chunk that was never written
+    # as it was, which would hand out what that memory held before.
+    if nbytes > 0 and oc_blosc2_uninit(<const uint8_t*> src_ptr, srcsize):
+        memset(dst_ptr, 0, nbytes)
     # The struct has to be zeroed: blosc2 treats 0 in most fields as
     # "use the default", but `schunk` and the postfilter pointers are
     # read as pointers, and a stack-garbage value there is a crash.
@@ -451,6 +478,8 @@ def decode_partial(data, start: int, nitems: int, *,
                                &nbytes, &cbytes, &blocksize)
     if ret < 0:
         raise Blosc2Error(f'blosc2_cbuffer_sizes failed: {ret}')
+    if nbytes < 0:
+        raise Blosc2Error(f'blosc2 header declares {nbytes} bytes')
 
     cdef size_t stored_ts = 0
     cdef int meta_flags = 0
@@ -479,6 +508,9 @@ def decode_partial(data, start: int, nitems: int, *,
     dst_ptr = <void*> PyBytes_AsString(out_bytes)
     cdef const void* src_ptr = <const void*> &src[0]
 
+    _refuse_foreign(&src[0], srcsize)
+    if oc_blosc2_uninit(&src[0], srcsize):
+        memset(dst_ptr, 0, destsize)
     # Always through a context: blosc2_getitem shares the global one
     # (and its mutex) with every other thread, as decompress does.
     memset(&dparams, 0, sizeof(blosc2_dparams))
@@ -550,15 +582,17 @@ def decode(data, *, out=None, numthreads: int | None = None):
         if out is None or isinstance(out, int):
             return b''
         return out[:0]
-    if srcsize < BLOSC2_MAX_OVERHEAD:
-        # Not strictly required to be >= overhead; tiny chunks are still
-        # legal — but we still need the header to learn nbytes.
-        if srcsize < 32:
-            raise Blosc2Error('blosc2 chunk too small to read header')
+    # A Blosc1 chunk's header is 16 bytes, and a few samples or a run of
+    # zeros fit in the 16 after it. The library refuses a chunk that claims
+    # the 32-byte header without having one.
+    if srcsize < 16:
+        raise Blosc2Error('blosc2 chunk too small to read header')
 
     ret = blosc2_cbuffer_sizes(<const void*> &src[0], &nbytes, &cbytes, &blocksize)
     if ret < 0:
         raise Blosc2Error(f'blosc2_cbuffer_sizes failed: {ret}')
+    if nbytes < 0:
+        raise Blosc2Error(f'blosc2 header declares {nbytes} bytes')
 
     cdef const void* src_ptr = <const void*> &src[0]
 

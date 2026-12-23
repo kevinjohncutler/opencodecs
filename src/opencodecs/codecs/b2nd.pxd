@@ -35,8 +35,11 @@ cdef extern from "b2nd_helpers.h" nogil:
 
     void oc_b2nd_release(void* handle)
 
-    int oc_b2nd_open(const char* path, int8_t* ndim, int64_t* shape,
-                    char** dtype, void** handle)
+    int OC_B2ND_FOREIGN
+
+    void oc_b2nd_close(void* handle)
+    int oc_b2nd_open(const char* path, const char* index, int8_t* ndim, int64_t* shape,
+                    char** dtype, int32_t* itemsize, void** handle)
     int oc_b2nd_read_slice(void* handle, const int64_t* start,
                           const int64_t* stop, void* dest, int64_t size,
                           int nthreads)

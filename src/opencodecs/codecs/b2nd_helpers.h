@@ -24,6 +24,11 @@ extern "C" {
 
 /* Maximum supported number of dimensions. b2nd's internal cap is
  * B2ND_MAX_DIM (currently 8); we expose the same. */
+/* Returned for a frame with a codec or filter that is not compiled into
+ * c-blosc2, which would load a plugin for it (see blosc2_guard.h). Outside
+ * the range of c-blosc2's own errors. */
+#define OC_B2ND_FOREIGN (-1000)
+
 #define OC_B2ND_MAX_DIM 8
 
 /* Encode a contiguous C buffer as a b2nd cframe.
@@ -84,8 +89,12 @@ int oc_b2nd_inspect(
 /* Release the b2nd_array_t handle returned by oc_b2nd_inspect. */
 void oc_b2nd_release(void* handle);
 
-int oc_b2nd_open(const char* path, int8_t* ndim, int64_t* shape,
-                 char** dtype, void** handle);
+/* Open a stored frame for oc_b2nd_read_slice; oc_b2nd_close closes it. When
+ * the frame is a folder, index is the path of the chunks.b2frame inside it,
+ * and NULL otherwise. */
+int oc_b2nd_open(const char* path, const char* index, int8_t* ndim,
+                 int64_t* shape, char** dtype, int32_t* itemsize, void** handle);
+void oc_b2nd_close(void* handle);
 int oc_b2nd_read_slice(void* handle, const int64_t* start,
                        const int64_t* stop, void* dest, int64_t size,
                        int nthreads);

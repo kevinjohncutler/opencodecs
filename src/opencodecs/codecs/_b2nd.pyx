@@ -31,6 +31,7 @@ from b2nd cimport (
     OC_B2ND_MAX_DIM,
     oc_b2nd_encode, oc_b2nd_inspect, oc_b2nd_release, oc_b2nd_decode,
     oc_b2nd_decode_slice, oc_b2nd_open, oc_b2nd_read_slice,
+    oc_b2nd_close, OC_B2ND_FOREIGN,
 )
 
 
@@ -39,6 +40,14 @@ cnp.import_array()
 
 class B2ndError(RuntimeError):
     """Raised on b2nd encode/decode failures."""
+
+
+cdef object _failure(str what, int64_t rc):
+    """The exception for a negative return code of the C functions."""
+    if rc == OC_B2ND_FOREIGN:
+        return B2ndError(f"{what}: the frame needs a codec or filter plugin, "
+                         f"which opencodecs does not load")
+    return B2ndError(f"{what}: blosc2 error {rc}")
 
 
 _SHUFFLE_VALUES = {
@@ -159,6 +168,28 @@ def encode(arr,
     return out
 
 
+cdef object _stored_dtype(const char* text, int32_t itemsize):
+    """The dtype a frame names, or None when NumPy does not know it.
+
+    The name is text in the file, and the array is then filled with the
+    file's bytes. An object dtype would make those bytes pointers, and one
+    of another size than the frame's items would leave part of the array
+    unset."""
+    if text == NULL or strlen(text) == 0:
+        return None
+    try:
+        dtype = np.dtype((<bytes> text).decode("ascii", "replace"))
+    except (TypeError, ValueError, SyntaxError):
+        return None
+    if dtype.hasobject:
+        raise B2ndError("b2nd: the frame names an object dtype")
+    if dtype.itemsize != itemsize:
+        raise B2ndError(
+            f"b2nd: the frame names dtype {dtype}, but its items are "
+            f"{itemsize} bytes")
+    return dtype
+
+
 def decode(data, *, out=None, numthreads: int | None = None) -> np.ndarray:
     """Decode a b2nd cframe back to a fully-typed ndarray.
 
@@ -189,17 +220,12 @@ def decode(data, *, out=None, numthreads: int | None = None) -> np.ndarray:
     if rc != 0:
         if handle != NULL:
             oc_b2nd_release(handle)
-        raise B2ndError(f"oc_b2nd_inspect failed: blosc2 error {rc}")
+        raise _failure("oc_b2nd_inspect failed", rc)
 
     try:
         py_shape = tuple(int(shape_buf[i]) for i in range(ndim))
-        if dtype_cstr != NULL and strlen(dtype_cstr) > 0:
-            dtype_str = (<bytes> dtype_cstr).decode("ascii", "replace")
-            try:
-                dtype = np.dtype(dtype_str)
-            except TypeError:
-                dtype = np.dtype((np.uint8, itemsize))
-        else:
+        dtype = _stored_dtype(dtype_cstr, itemsize)
+        if dtype is None:
             dtype = np.dtype((np.uint8, itemsize))
     finally:
         oc_b2nd_release(handle)
@@ -232,7 +258,7 @@ def decode(data, *, out=None, numthreads: int | None = None) -> np.ndarray:
             <void*> out_arr.data, out_size, c_nthreads,
         )
     if rc != 0:
-        raise B2ndError(f"oc_b2nd_decode failed: blosc2 error {rc}")
+        raise _failure("oc_b2nd_decode failed", rc)
     return out_arr
 
 
@@ -281,9 +307,11 @@ def decode_slice(data, start, stop, *, numthreads: int | None = None,
     if rc != 0:
         if handle != NULL:
             oc_b2nd_release(handle)
-        raise B2ndError(f"oc_b2nd_inspect failed: blosc2 error {rc}")
+        raise _failure("oc_b2nd_inspect failed", rc)
     try:
-        dtype = np.dtype(dtype_ptr.decode() if dtype_ptr != NULL else 'u1')
+        dtype = _stored_dtype(dtype_ptr, itemsize)
+        if dtype is None:
+            raise B2ndError("b2nd decode_slice: the frame has no NumPy dtype")
         py_shape = tuple(int(shape[i]) for i in range(ndim))
     finally:
         oc_b2nd_release(handle)
@@ -332,7 +360,7 @@ def decode_slice(data, start, stop, *, numthreads: int | None = None,
             c_start, c_stop, <void*> out_arr.data, out_size, c_nthreads,
         )
     if rc != 0:
-        raise B2ndError(f"oc_b2nd_decode_slice failed: blosc2 error {rc}")
+        raise _failure("oc_b2nd_decode_slice failed", rc)
     return out_arr
 
 
@@ -362,7 +390,7 @@ def inspect(data) -> dict:
     if rc != 0:
         if handle != NULL:
             oc_b2nd_release(handle)
-        raise B2ndError(f"oc_b2nd_inspect failed: blosc2 error {rc}")
+        raise _failure("oc_b2nd_inspect failed", rc)
 
     try:
         py_shape = tuple(int(shape_buf[i]) for i in range(ndim))
@@ -398,24 +426,38 @@ cdef class FileReader:
     def __init__(self, path):
         import os
         import threading
-        cdef bytes encoded = os.fsencode(path)
+        # Absolute, so that the library opens the file checked here: it
+        # reads a name that starts with "file:///" as another one.
+        cdef bytes encoded = os.path.abspath(os.fsencode(path))
         cdef const char* path_ptr = encoded
+        cdef bytes index
+        cdef const char* index_ptr = NULL
         cdef int8_t ndim = 0
         cdef int64_t shape[8]
         cdef char* dtype = NULL
+        cdef int32_t itemsize = 0
         cdef int rc
         if b"\0" in encoded:
             raise ValueError("B2nd path contains a null byte")
+        if os.path.isdir(encoded):
+            # A frame can also be a folder: this index, and a file per chunk.
+            index = os.path.join(encoded, b"chunks.b2frame")
+            index_ptr = index
         self.lock = threading.RLock()
         # Initialization runs under the GIL, including blosc2 registration.
-        rc = oc_b2nd_open(path_ptr, &ndim, shape, &dtype, &self.handle)
+        rc = oc_b2nd_open(path_ptr, index_ptr, &ndim, shape, &dtype, &itemsize,
+                          &self.handle)
         if rc != 0:
-            raise B2ndError(f"b2nd_open failed: blosc2 error {rc}")
+            raise _failure("b2nd_open failed", rc)
         self.shape = tuple(int(shape[i]) for i in range(ndim))
-        self.dtype = np.dtype(dtype.decode() if dtype != NULL else "u1")
-        if self.dtype.hasobject:
+        try:
+            self.dtype = _stored_dtype(dtype, itemsize)
+        except B2ndError:
             self.close()
-            raise ValueError("B2nd object dtypes are unsupported")
+            raise
+        if self.dtype is None:
+            self.close()
+            raise B2ndError("b2nd: the file has no NumPy dtype")
 
     def read_slice(self, start, stop, *, out=None, numthreads=None):
         import operator
@@ -456,18 +498,18 @@ cdef class FileReader:
                     rc = oc_b2nd_read_slice(self.handle, c_start, c_stop,
                                            result.data, result_size, threads)
                 if rc != 0:
-                    raise B2ndError(f"b2nd read_slice failed: blosc2 error {rc}")
+                    raise _failure("b2nd read_slice failed", rc)
         return result
 
     def close(self):
         with self.lock:
             if self.handle != NULL:
-                oc_b2nd_release(self.handle)
+                oc_b2nd_close(self.handle)
                 self.handle = NULL
 
     def __dealloc__(self):
         if self.handle != NULL:
-            oc_b2nd_release(self.handle)
+            oc_b2nd_close(self.handle)
 
 
 def check_signature(data) -> bool:
