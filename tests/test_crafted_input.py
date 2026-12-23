@@ -102,3 +102,20 @@ def test_transcode_checks_the_quantization_table_number():
             refuses(JpegError, transcode, join(segs, rest), numthreads=1,
                     match="Quantization table")
     """)
+
+
+def test_transcode_refuses_a_frame_size_that_reads_two_ways():
+    # FF 00 between markers is garbage libjpeg skips, after which it finds
+    # the 16 x 16 stream; read as a segment it hides that stream, and the
+    # next frame header says 4096 x 4096.
+    _jpeg_child("""
+        inner = jpeg(16, 16)[2:]
+        big = sof(split(jpeg(16, 16))[0])
+        big[5:9] = struct.pack(">HH", 4096, 4096)
+        j = (b"\\xff\\xd8\\xff\\x00" + struct.pack(">H", len(inner) + 2)
+             + inner + bytes(big) + b"\\xff\\xd9")
+        for kw in ({}, {"crop": (0, 0, 2048, 4096)}, {"progressive": True}):
+            for numthreads in (1, 2):
+                refuses(ValueError, transcode, j, numthreads=numthreads,
+                        match="frame header", **kw)
+    """)

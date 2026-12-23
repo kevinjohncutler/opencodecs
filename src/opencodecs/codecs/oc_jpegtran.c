@@ -847,6 +847,20 @@ int oc_jt_open(const oc_jt_input *input, const oc_jt_options *options,
     for (m = ctx->ref.marker_list; m != NULL; m = m->next)
         ctx->nmarkers++;
 
+    /* oc_sof_dims and libjpeg step over garbage between markers
+     * differently (FF 00 is a segment to one and nothing to the other), so
+     * a crafted stream can show them different frames. The output is laid
+     * out from the first and the coefficients from the second. */
+    if ((long)ctx->ref.image_width != ctx->tile_w[ctx->ref_index] ||
+        (long)ctx->ref.image_height != ctx->tile_h[ctx->ref_index]) {
+        snprintf(msg, OC_JT_MSG_LEN, "tile %d is %ux%u, but its first frame "
+                 "header says otherwise", ctx->ref_index,
+                 (unsigned)ctx->ref.image_width,
+                 (unsigned)ctx->ref.image_height);
+        oc_jt_close(ctx);
+        return OC_JT_VALUE;
+    }
+
     ctx->ncomp = ctx->ref.num_components;
     if (ctx->ncomp > MAX_COMPONENTS) {
         oc_jt_close(ctx);
