@@ -892,7 +892,14 @@ def encode(data, *, level: int | None = None,
             # channel byte-exact, and lossy keeps chroma at full
             # resolution, where 4:2:0 smears sharp color edges.
             # Monochrome has no chroma to subsample.
-            heif_encoder_set_parameter_string(enc, b'chroma', b'444')
+            err = heif_encoder_set_parameter_string(enc, b'chroma', b'444')
+            if err.code != 0 and lossless:
+                # libheif's kvazaar plugin has no chroma parameter and
+                # codes 4:2:0, so its "lossless" would lose chroma.
+                raise HeifError(
+                    "HEIF encode: this build's HEVC encoder codes color "
+                    'as 4:2:0 only, which cannot be lossless; pass '
+                    'level=0 to 100 for lossy output')
         if lossless:
             heif_encoder_set_lossless(enc, 1)
         else:

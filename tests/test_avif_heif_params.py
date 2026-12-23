@@ -364,6 +364,17 @@ def test_heif_encode_without_an_hevc_encoder_says_so():
         heif.encode(np.zeros((16, 16, 3), np.uint8))
 
 
+def test_heif_lossless_color_is_exact_or_refused():
+    """libheif's kvazaar plugin codes 4:2:0 only: refuse, do not lose chroma."""
+    rgb = np.random.default_rng(3).integers(0, 256, (40, 56, 3), np.uint8)
+    try:
+        blob = heif.encode(rgb, lossless=True)
+    except _heif.HeifError as error:
+        assert "no HEVC encoder" in str(error) or "4:2:0 only" in str(error)
+    else:
+        np.testing.assert_array_equal(heif.decode(blob), rgb)
+
+
 @needs_heif_encoder
 @pytest.mark.parametrize("shape,dtype,top", [
     ((37, 53), np.uint8, 255), ((37, 53, 2), np.uint8, 255),
