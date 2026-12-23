@@ -58,8 +58,9 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
-import urllib.request
 from typing import Any, Iterable
+
+from .core.http_open import open_url
 
 # Common DICOM transfer-syntax UIDs.
 TS_IMPLICIT_VR_LE  = "1.2.840.10008.1.2"
@@ -471,9 +472,8 @@ class DicomwebClient:
     # ------------------------------------------------------------------
 
     def _http_get(self, url: str, *, accept: str, max_bytes=None) -> tuple[bytes, str]:
-        req = urllib.request.Request(url, headers={**self.headers,
-                                                   "Accept": accept})
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with open_url(url, headers={**self.headers, "Accept": accept},
+                      timeout=self.timeout) as resp:
             if max_bytes is None:
                 body = resp.read()
             else:

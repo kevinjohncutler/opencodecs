@@ -125,10 +125,10 @@ def test_dicomweb_bounded_iterator_orders_frames_and_checks_limits(monkeypatch):
 
 def test_dicomweb_response_limit_before_decode(monkeypatch):
     from opencodecs._dicomweb import DicomwebClient, DicomwebError
-    import urllib.request
+    from opencodecs import _dicomweb
     class Response(io.BytesIO):
         headers = {"Content-Type": "multipart/related"}
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kw: Response(b"x" * 1024))
+    monkeypatch.setattr(_dicomweb, "open_url", lambda *args, **kw: Response(b"x" * 1024))
     with pytest.raises(DicomwebError, match="response exceeds"):
         DicomwebClient("https://example.invalid").get_frame("s", "r", "i", max_response_bytes=100)
 

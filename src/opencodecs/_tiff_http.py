@@ -46,6 +46,7 @@ from typing import Any, Sequence
 from .core.io import O_BINARY, pread_all
 from .core.io import DataSource, Range, coalesce_ranges
 from .core._range_index import RangeIndex
+from .core.http_open import open_url
 
 
 class RangeResponseError(ValueError):
@@ -794,9 +795,10 @@ def http_fetch_all(
     (TIFF tile-by-tile, NDTiff frame-by-frame); use http_fetch_all
     for readers that just want the file as bytes (JXL, single-image
     PNG, full-volume reads).
+
+    ``headers`` go to the URL's own server only, not to one it redirects to.
     """
-    req = urllib.request.Request(url, headers=dict(headers or {}))
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url(url, headers=headers, timeout=timeout) as resp:
         return resp.read()
 
 

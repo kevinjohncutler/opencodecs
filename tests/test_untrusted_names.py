@@ -6,9 +6,12 @@ reach, and checks for a clean error and that nothing was run or read.
 
 from __future__ import annotations
 
+import http.server
 import json
 import pickle
 import struct
+import threading
+import urllib.request
 
 import numpy as np
 import pytest
@@ -485,3 +488,145 @@ def test_emd_and_imaris_do_not_read_other_files(tmp_path):
                 read()
     with oc.open_pyramid(tmp_path / "a.ims", allow_external=True) as pyramid:
         assert pyramid.read().tobytes() == CANARY
+
+
+# --- servers -------------------------------------------------------------
+
+@pytest.fixture
+def two_servers():
+    """``(moved, landed, seen)``: the first server redirects to the second."""
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.server.server_port, self.headers.get("Authorization")))
+            asked = self.headers.get("Range")
+            if self.server is moved:
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{landed.server_port}/x")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206 if asked else 200)
+            if asked:
+                self.send_header("Content-Range", "bytes 0-1/2")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(b"[]")
+
+        do_HEAD = do_GET
+
+    moved, landed = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+                     for _ in range(2))
+    for server in (moved, landed):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield moved.server_port, landed.server_port, seen
+    for server in (moved, landed):
+        server.shutdown()
+        server.server_close()
+
+
+def _dicomweb(url, headers):
+    from opencodecs._dicomweb import DicomwebClient
+    return DicomwebClient(url, headers=headers).list_instances("1", "2") == []
+
+
+def _whole_file(url, headers):
+    from opencodecs._tiff_http import http_fetch_all
+    return http_fetch_all(url + "/a", headers=headers) == b"[]"
+
+
+#: Every request that carries a caller's headers and follows redirects.
+_REQUESTS = {
+    "dicomweb": _dicomweb,
+    "whole file": _whole_file,
+    "zarr get": lambda url, headers: _HttpStore(url, headers=headers)["a"] == b"[]",
+    "zarr range": lambda url, headers: _HttpStore(url, headers=headers).read_range("a", 0, 2) == b"[]",
+    "zarr exists": lambda url, headers: "a" in _HttpStore(url, headers=headers),
+    "zarr size": lambda url, headers: _HttpStore(url, headers=headers).size_of("a") == 2,
+}
+
+
+@pytest.mark.parametrize("request_", _REQUESTS.values(), ids=_REQUESTS)
+def test_credentials_stay_with_their_server(two_servers, request_):
+    moved, landed, seen = two_servers
+    headers = {"Authorization": "Bearer secret", "X-Api-Key": "secret"}
+    assert request_(f"http://127.0.0.1:{moved}", headers)
+    assert seen == [(moved, "Bearer secret"), (landed, None)]
+    seen.clear()
+    assert request_(f"http://127.0.0.1:{landed}", headers)
+    assert seen == [(landed, "Bearer secret")]
+
+
+def test_only_request_headers_follow_a_redirect():
+    from opencodecs.core.http_open import _Redirects
+
+    request = urllib.request.Request("https://a.example/x", headers={
+        "Authorization": "s", "Cookie": "s", "X-Api-Key": "s", "Range": "bytes=0-1"})
+    move = lambda request, url: _Redirects().redirect_request(request, None, 302, "", {}, url)
+    assert set(move(request, "https://a.example/y").headers) == set(request.headers)
+    for url in ("https://b.example/x", "https://a.example:8443/x", "http://a.example/x"):
+        away = move(request, url)
+        assert set(away.headers) == {"Range"}
+        assert set(move(away, "https://a.example/y").headers) == {"Range"}
+
+
+def _n5(url):
+    from opencodecs._n5 import N5Array
+    N5Array(url)
+
+
+def _ndtiff(url):
+    from opencodecs._ndtiff import NDTiffDataset
+    NDTiffDataset.from_http(url)
+
+
+@pytest.mark.parametrize("scope", ["loopback", "link-local"])
+def test_redirect_to_a_local_service_is_refused(two_servers, monkeypatch, scope):
+    from opencodecs.core import http_open
+
+    moved, landed, seen = two_servers
+    where = {moved: None, landed: scope}
+    monkeypatch.setattr(http_open, "_local_scope",
+                        lambda sock: where[sock.getpeername()[1]])
+    url = f"http://127.0.0.1:{moved}"
+    for read in (*(lambda url, f=f: f(url, {}) for f in _REQUESTS.values()), _n5, _ndtiff):
+        with pytest.raises(http_open.RedirectError, match=scope):
+            read(url)
+    assert {port for port, _ in seen} == {moved}
+    with http_open.open_url(f"http://127.0.0.1:{landed}/a") as response:
+        assert response.read() == b"[]"         # asked for by name
+    where[moved] = scope
+    with http_open.open_url(url) as response:
+        assert response.read() == b"[]"
+
+
+@pytest.mark.parametrize("address, scope", [
+    ("127.0.0.1", "loopback"), ("::1", "loopback"), ("::ffff:127.0.0.1", "loopback"),
+    ("169.254.169.254", "link-local"), ("fe80::1%en0", "link-local"),
+    ("192.0.2.1", None), ("10.0.0.1", None), ("2001:db8::1", None)])
+def test_local_scope(address, scope):
+    from opencodecs.core.http_open import _local_scope
+
+    class Socket:
+        def getpeername(self):
+            return address, 80
+
+    assert _local_scope(Socket()) == scope
+
+
+def test_only_http_urls_are_opened(tmp_path):
+    from opencodecs._dicomweb import DicomwebClient
+    from opencodecs._tiff_http import http_fetch_all
+
+    target = tmp_path / "studies" / "1" / "series" / "2" / "instances"
+    target.parent.mkdir(parents=True)
+    target.write_text("[]")
+    with pytest.raises(ValueError, match="http"):
+        DicomwebClient(tmp_path.as_uri()).list_instances("1", "2")
+    with pytest.raises(ValueError, match="http"):
+        http_fetch_all(target.as_uri())

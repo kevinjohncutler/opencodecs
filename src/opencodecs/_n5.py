@@ -66,9 +66,10 @@ def _make_store(root: Any) -> Callable[[str], bytes]:
 
             def fetch_http(key: str) -> bytes:
                 import urllib.error
-                import urllib.request
+
+                from .core.http_open import open_url
                 try:
-                    with urllib.request.urlopen(f"{base}/{key}", timeout=60) as r:
+                    with open_url(f"{base}/{key}", timeout=60) as r:
                         return r.read()
                 except urllib.error.HTTPError as exc:
                     if exc.code in (403, 404):

@@ -318,16 +318,15 @@ class NDTiffDataset(Reader):
                 "https://lab.example.org/Acq_647nm/Cam-1/")
             frame = ds.read_frame(z=42)   # → one Range request
         """
-        import urllib.request
-
         from ._tiff_http import HTTPDataSource
+        from .core.http_open import open_url
 
         if not base_url.endswith("/"):
             base_url = base_url + "/"
         if index_url is None:
             index_url = base_url + "NDTiff.index"
 
-        with urllib.request.urlopen(index_url) as resp:
+        with open_url(index_url) as resp:
             idx_bytes = resp.read()
 
         def factory(filename: str) -> Callable[[int, int], bytes]:

@@ -40,6 +40,7 @@ import weakref
 
 from .core.io import O_BINARY
 from .core.checksums import strip_crc32c
+from .core.http_open import open_url
 import urllib.error
 import urllib.request
 from collections import OrderedDict
@@ -264,27 +265,25 @@ class _HttpStore:
     def _url(self, key: str) -> str:
         return self.base_url + "/" + key.lstrip("/")
 
+    def _open(self, key: str, *, method: str = "GET", **headers):
+        """The response to one request. ``self._headers`` stay with the
+        server they are for when that redirects to another one."""
+        return open_url(self._url(key), method=method, timeout=self._timeout,
+                        headers={**self._headers, **headers}, opener=self._opener)
+
     def _head(self, key: str) -> None:
-        req = urllib.request.Request(
-            self._url(key), method="HEAD", headers=self._headers,
-        )
         self._stat("requests")
-        opener = self._opener or urllib.request.build_opener()
         try:
-            opener.open(req, timeout=self._timeout).close()
+            self._open(key, method="HEAD").close()
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 raise _NotFound(key) from None
             raise
 
     def _fetch(self, key: str) -> bytes:
-        req = urllib.request.Request(
-            self._url(key), headers=self._headers,
-        )
         self._stat("requests")
-        opener = self._opener or urllib.request.build_opener()
         try:
-            with opener.open(req, timeout=self._timeout) as resp:
+            with self._open(key) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -321,14 +320,9 @@ class _HttpStore:
             range_hdr = f"bytes={offset}"
         else:
             range_hdr = f"bytes={offset}-{offset + n - 1}"
-        req = urllib.request.Request(
-            self._url(key),
-            headers={**self._headers, "Range": range_hdr},
-        )
         self._stat("requests")
-        opener = self._opener or urllib.request.build_opener()
         try:
-            with opener.open(req, timeout=self._timeout) as resp:
+            with self._open(key, Range=range_hdr) as resp:
                 import re
                 from ._tiff_http import RangeResponseError
                 if resp.status != 206:
@@ -363,12 +357,8 @@ class _HttpStore:
         relative to the end of a shard."""
         if key in self._size_cache:
             return self._size_cache[key]
-        req = urllib.request.Request(
-            self._url(key), method="HEAD", headers=self._headers,
-        )
         self._stat("requests")
-        opener = self._opener or urllib.request.build_opener()
-        with opener.open(req, timeout=self._timeout) as resp:
+        with self._open(key, method="HEAD") as resp:
             cl = resp.headers.get("Content-Length")
             if cl is None:
                 raise RuntimeError(
