@@ -47,6 +47,7 @@ import numpy as np
 
 from .core.io import O_BINARY, pread_all
 from .core.codec import Reader
+from .core.references import name_inside
 from .core._optional_backend import import_or_stubs
 
 (
@@ -367,7 +368,8 @@ class NDTiffDataset(Reader):
         with self._source_lock:
             src = self._source_cache.get(filename)
             if src is None:
-                src = self._source_factory(filename)
+                # The name is the index's; the stacks lie beside it.
+                src = self._source_factory(name_inside(filename, "NDTiff"))
                 self._source_cache[filename] = src
         return src
 

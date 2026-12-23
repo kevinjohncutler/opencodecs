@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import pickle
+import struct
 
 import numpy as np
 import pytest
@@ -217,3 +218,86 @@ def test_a_drive_letter_counts_in_any_part_of_a_name(name):
     with pytest.raises(ValueError, match="outside its own folder"):
         name_inside(name, "x")
     assert name_inside("raw/12:30.bin", "x") == "raw/12:30.bin"
+
+
+@pytest.mark.parametrize("name", ["../secret.bin", "absolute", "C:\\secret.bin",
+                                  "\\\\host\\share\\secret.bin"])
+def test_ndtiff_index_cannot_name_other_files(tmp_path, name):
+    from opencodecs._ndtiff import NDTiffDataset
+
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    if name == "absolute":
+        name = str(tmp_path / "secret.bin")
+    folder = tmp_path / "acquisition"
+    folder.mkdir()
+    axes, stack = b'{"z": 0}', name.encode()
+    index = (struct.pack("<I", len(axes)) + axes
+             + struct.pack("<I", len(stack)) + stack
+             + struct.pack("<8I", 0, 8, 8, 0, 0, 0, 0, 0))
+    (folder / "NDTiff.index").write_bytes(index)
+    asked = []
+    for options in ({"path": folder},
+                    {"index_bytes": index, "data_source_factory": asked.append}):
+        with NDTiffDataset(**options) as dataset:
+            with pytest.raises(ValueError, match="outside its own folder"):
+                dataset.read_frame(z=0)
+    assert not asked
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_nrrd_header_cannot_name_other_files(tmp_path, absolute):
+    from opencodecs._nrrd import NrrdError
+
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    name = str(tmp_path / "secret.bin") if absolute else "../secret.bin"
+    header = tmp_path / "scan" / "a.nhdr"
+    header.parent.mkdir()
+    header.write_text("NRRD0004\ntype: uint8\ndimension: 1\nsizes: 64\n"
+                      f"encoding: raw\ndata file: {name}\n\n", newline="\n")
+    codec = oc.get_codec("nrrd")
+    with pytest.raises(NrrdError, match="allow_external"):
+        codec.decode(header)
+    with codec.open(header) as reader:
+        with pytest.raises(NrrdError, match="allow_external"):
+            reader.asarray()
+    assert codec.decode(header, allow_external=True).tobytes() == CANARY
+
+
+def test_nrrd_slices_cannot_come_from_other_files(tmp_path):
+    from opencodecs._nrrd import NrrdError
+
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    header = tmp_path / "scan" / "a.nhdr"
+    header.parent.mkdir()
+    header.write_text("NRRD0004\ntype: uint8\ndimension: 3\nsizes: 4 4 4\n"
+                      "encoding: raw\ndata file: ../secret.bin\n\n", newline="\n")
+    codec = oc.get_codec("nrrd")
+    with codec.open(header) as reader:
+        for read in (lambda: reader[1], lambda: list(reader.iter_frames())):
+            with pytest.raises(NrrdError, match="allow_external"):
+                read()
+    with codec.open(header, allow_external=True) as reader:
+        assert reader[1].tobytes() == CANARY[16:32]
+
+
+def test_nrrd_opened_by_a_relative_path_stays_in_its_folder(tmp_path, monkeypatch):
+    # Windows normalizes "./C:/secret.bin" to the absolute "C:/secret.bin".
+    from opencodecs._nrrd import NrrdError
+
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    (tmp_path / "scan").mkdir()
+    monkeypatch.chdir(tmp_path / "scan")
+    with open("a.nhdr", "w", newline="\n") as f:
+        f.write("NRRD0004\ntype: uint8\ndimension: 1\nsizes: 64\nencoding: raw\n"
+                f"data file: ./{tmp_path / 'secret.bin'}\n\n")
+    with pytest.raises(NrrdError):
+        oc.get_codec("nrrd").decode("a.nhdr")
+
+
+def test_nrrd_data_below_the_header_still_reads(tmp_path):
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "a.raw").write_bytes(CANARY)
+    (tmp_path / "a.nhdr").write_text(
+        "NRRD0004\ntype: uint8\ndimension: 1\nsizes: 64\nencoding: raw\n"
+        "data file: ./raw/a.raw\n\n", newline="\n")
+    assert oc.get_codec("nrrd").decode(tmp_path / "a.nhdr").tobytes() == CANARY

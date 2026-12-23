@@ -36,6 +36,7 @@ import numpy as np
 from .core.io import coerce_data_source as _coerce_data_source
 from .core._io_helpers import read_src as _read_src
 from .core.codec import ArrayReader
+from .core.references import name_inside
 
 _TYPES = {
     "signed char": "i1", "int8": "i1", "int8_t": "i1",
@@ -59,13 +60,19 @@ class NrrdError(Exception):
 
 
 class NrrdFile(ArrayReader):
-    """Reader for one NRRD file (attached or detached data)."""
+    """Reader for one NRRD file (attached or detached data).
+
+    A detached header names its data file. One in the header's folder, or
+    below it, is read; the format also permits any other path, which is
+    followed only with ``allow_external=True``.
+    """
 
     # The header is text and rarely long; read this much to start and
     # extend only if the blank line has not arrived yet.
     _HEADER_CHUNK = 1 << 16
 
-    def __init__(self, src: Any):
+    def __init__(self, src: Any, *, allow_external: bool = False):
+        self._allow_external = allow_external
         self._path = Path(src) if isinstance(src, (str, os.PathLike)) else None
         _ds, _owns, _ = _coerce_data_source(src)
         self._read_at = _ds.read_at
@@ -174,7 +181,7 @@ class NrrdFile(ArrayReader):
                 f"nrrd: header points at a detached data file {detached!r}, "
                 f"which cannot be resolved because the NRRD was read from "
                 f"bytes rather than a path")
-        target = (self._path.parent / detached).resolve()
+        target = self._beside(detached)
         try:
             if nbytes is None:
                 return target.read_bytes()
@@ -184,6 +191,13 @@ class NrrdFile(ArrayReader):
             raise NrrdError(
                 f"nrrd: detached data file {detached!r} not found next to "
                 f"the header") from None
+
+    def _beside(self, detached: str) -> Path:
+        """The path of the data file that the header names ``detached``."""
+        if not self._allow_external:
+            name_inside(detached, "nrrd", NrrdError,
+                        "; pass allow_external=True if you trust it")
+        return (self._path.parent / detached).resolve()
 
     def _decode(self, payload: bytes) -> bytes:
         enc = self.encoding
@@ -286,7 +300,7 @@ class NrrdFile(ArrayReader):
                     f"nrrd: header points at a detached data file "
                     f"{detached!r}, which cannot be resolved because the "
                     f"NRRD was read from bytes rather than a path")
-            target = (self._path.parent / detached).resolve()
+            target = self._beside(detached)
             try:
                 with open(target, "rb") as fh:
                     fh.seek(index * nbytes)

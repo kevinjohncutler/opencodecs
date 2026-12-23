@@ -41,12 +41,13 @@ class NrrdCodec(Codec):
     def signature(self, head: bytes) -> bool:
         return head[:4] == b"NRRD"
 
-    def open(self, src: Any):
+    def open(self, src: Any, *, allow_external: bool = False):
         from ._nrrd import NrrdFile
-        return NrrdFile(src)
+        return NrrdFile(src, allow_external=allow_external)
 
-    def decode(self, src: Any, **opts) -> np.ndarray:
-        with self.open(src) as r:
+    def decode(self, src: Any, *, allow_external: bool = False,
+               **opts) -> np.ndarray:
+        with self.open(src, allow_external=allow_external) as r:
             return r.asarray()
 
     def encode(self, data: Any, *, dest=None, **opts):
