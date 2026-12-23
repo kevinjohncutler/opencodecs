@@ -147,6 +147,9 @@ the version its package manager shipped on the build date).
 with it, and fails on a bundled library that has no row here for that
 platform.
 
+One thing has changed since: x265, which the macOS and Windows wheels
+up to 0.8.0 contain, is no longer built in.
+
 Versions are followed by where the wheel build takes the library from:
 
 * S: built from upstream source by `bench/build_codec_libs.sh` or
@@ -181,9 +184,8 @@ hash, and suffix. A dash means the platform's wheels do not contain it.
 | SVT-AV1 | BSD-3-Clause-Clear and AOM patent license | - | - | 4.3.0 C | svtav1enc |
 | rav1e | BSD-2-Clause | - | - | 0.8.1 C | rav1e |
 | libavif | BSD-2-Clause | 1.4.2 S | 1.4.2 B | 1.4.2 C | avif |
-| libheif | LGPL-3.0-or-later | 1.23.7 S | 1.23.7 B | 1.23.7 C | heif |
+| libheif | LGPL-3.0-or-later | 1.23.7 S | 1.23.7 S | 1.23.7 C | heif |
 | libde265 | LGPL-3.0-or-later | 1.1.3 S | 1.1.3 B | 1.1.3 C | de265 |
-| x265 | GPL-2.0-or-later | - | 4.4 B | 3.5 C | x265 |
 | libultrahdr | MIT and Apache-2.0 | 2.0.2 S | 2.0.2 B | 2.0.2 C | uhdr |
 | libaec | BSD-2-Clause | 1.1.8 S | 1.1.8 S | 1.1.8 C | aec |
 | LERC | Apache-2.0 | 4.3.1 S | 4.3.1 B | 4.3.0 C | lerc |
@@ -221,15 +223,13 @@ ones under `licenses/` (libheif and libde265), but not the license files
 of the other libraries in this section; those are in each library's own
 source release.
 
-**x265 is in the macOS and Windows wheels, and not in the Linux ones.**
-x265 is GPL-2.0-or-later (its authors also sell a commercial license).
-libheif uses it to encode HEVC. The Linux wheel build sets
-`ENABLE_X265=0`, so those wheels decode HEIF, through libde265, but do
-not encode it. The macOS and Windows wheels take libheif from Homebrew
-and conda-forge, whose builds link x265, and the repair step bundles it
-(`libx265.224.dylib` and `libx265.dll`). Until this was found, this file
-said that no wheel contained it. A wheel that contains x265, one built
-locally with the script's defaults included, is not redistributable
+**No wheel after 0.8.0 contains x265.** x265 is GPL-2.0-or-later. The
+macOS and Windows wheels up to 0.8.0 bundle it, because Homebrew's
+libheif and conda-forge's default one link it. The macOS wheels now
+build libheif from source without it, and the Windows ones take
+conda-forge's build without it. All wheels decode HEIF, through
+libde265, and none has a software encoder for it. A wheel built locally
+with the script's defaults contains x265 and is not redistributable
 under BSD-3-Clause terms alone.
 
 **libheif and libde265 are LGPL-3.0-or-later.** They are separate shared
@@ -241,5 +241,6 @@ against a modified version. Source for the versions above:
 
 * libheif: <https://github.com/strukturag/libheif/releases/tag/v1.23.7>
 * libde265: <https://github.com/strukturag/libde265/releases/tag/v1.1.3>
-* x265 4.4: <https://github.com/Multicorewareinc/x265/releases/tag/4.4>;
+* x265, only in the macOS and Windows wheels up to 0.8.0: 4.4 (macOS,
+  0.8.0): <https://github.com/Multicorewareinc/x265/releases/tag/4.4>;
   3.5: <https://bitbucket.org/multicoreware/x265_git/src/3.5/>

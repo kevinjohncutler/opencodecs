@@ -253,8 +253,9 @@ before-all = [
     # needed. Source-build via build_codec_libs.sh produces both libs.
     # zstd, lz4, c-blosc2, libaec, zfp and OpenJPH are source-built, not
     # brewed: see the macOS step in build_wheels.yml for the measurements.
-    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg brotli libdeflate rust cmake ninja libultrahdr giflib snappy charls isa-l",
-    "bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib",
+    # libheif too, because Homebrew's links x265 (GPL).
+    "brew install jpeg-xl libavif libde265 webp libpng jpeg-turbo openjpeg brotli libdeflate rust cmake ninja libultrahdr giflib snappy charls isa-l",
+    "ENABLE_X265=0 bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib,libheif",
 ]
 # macos-latest is now macOS 15 (Sequoia) on arm64. Homebrew formulas are
 # compiled for 15.x, so any wheel target lower than 15 fails the delocate

@@ -135,6 +135,13 @@ Other fixes:
 
 What may break:
 
+- The macOS and Windows wheels no longer encode HEIF in software, as the
+  Linux wheels never did. The encoder was x265, which is GPL-2.0-or-later and
+  was in those wheels, 0.8.0 included, by way of Homebrew's and
+  conda-forge's libheif. ``encode`` raises ``HeifError`` and says so;
+  ``backend="imageio"`` (macOS) and ``backend="nvvideocodec"`` (NVIDIA)
+  still encode, and so does a source build against a libheif with x265.
+  Decoding is unchanged.
 - Zarr arrays that use numcodecs plugins need ``allow_codecs=``.
 - NRRD headers whose data file is an absolute path, or leads through a parent
   folder, need ``allow_external=True``. So do HDF5, EMD, and Imaris files with

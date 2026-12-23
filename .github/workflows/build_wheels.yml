@@ -127,7 +127,7 @@ jobs:
             /opt/homebrew/share /opt/homebrew/etc -maxdepth 3 -type l \
             -lname '*openssl@1.1*' -print -delete 2>/dev/null || true
           brew install --quiet \
-            jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg \
+            jpeg-xl libavif libde265 webp libpng jpeg-turbo openjpeg \
             brotli libdeflate libultrahdr \
             rust cmake ninja
           # libultrahdr comes from brew: 2.0.2 carries every fix we used
@@ -146,7 +146,12 @@ jobs:
           # zstd) 0.76x and HTJ2K decode 0.77x, all at parity from these
           # builds on the same Mac. They are left out of the brew install
           # so that no bundled brew dylib links a second copy.
-          bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib
+          #
+          # libheif is source-built because Homebrew's links x265, which
+          # is GPL and must not be in a wheel. ENABLE_X265=0 is needed
+          # even though x265 is not in the list: libheif links any copy
+          # it finds.
+          ENABLE_X265=0 bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib,libheif
 
       - name: Miniconda + codec libs (Windows)
         if: runner.os == 'Windows'
@@ -157,6 +162,16 @@ jobs:
           environment-file: ci/environment.yml
           channels: conda-forge
           use-mamba: true
+
+      # conda-forge builds libheif twice. The default (build string
+      # gpl_*) links x265, which is GPL and must not be in a wheel; the
+      # lgpl_* one is the same without an HEVC encoder. Only here, not
+      # in ci/environment.yml, so that the Tests workflow keeps an
+      # encoder to test with.
+      - name: Take the libheif build without x265 (Windows)
+        if: runner.os == 'Windows'
+        shell: bash -el {0}
+        run: conda install --yes --channel conda-forge "libheif=*=lgpl_*"
 
       - name: Stash CONDA_PREFIX + add Library/bin to PATH (Windows)
         if: runner.os == 'Windows'
