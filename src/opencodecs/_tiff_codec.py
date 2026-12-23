@@ -31,7 +31,7 @@ import numpy as np
 from .core.damaged import damaged
 from .core.limits import (
     RATIO_DEFLATE, RATIO_EER, RATIO_LZW, RATIO_PACKBITS, RATIO_STORED,
-    RATIO_ZSTD, UNCHECKED_BYTES, check_decoded_shape,
+    RATIO_ZSTD, UNCHECKED_BYTES, check_decoded_shape, check_decoded_size,
 )
 
 from .core.codec import Codec, Reader
@@ -454,6 +454,9 @@ class TiffPage:
                 f"{self.tile_height} x {self.tile_width} needs {need}, "
                 f"have {len(self.offsets)} offsets and "
                 f"{len(self.byte_counts)} byte counts")
+        if self.tile_height * self.tile_width > UNCHECKED_BYTES:
+            # A tile decodes whole, however little of it lies in the image.
+            check_decoded_size(self._expected_uncompressed_bytes(), "TIFF")
         if (self.height * self.width * self.samples_per_pixel
                 * self.dtype.itemsize) > UNCHECKED_BYTES:
             counts = self.byte_counts

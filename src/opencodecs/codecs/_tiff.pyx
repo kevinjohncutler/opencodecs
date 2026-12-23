@@ -34,6 +34,7 @@ upper bits are 0 for classic TIFF.
 cimport cython
 from cpython.bytes cimport PyBytes_FromStringAndSize, PyBytes_AsString
 from cpython.mem cimport PyMem_Malloc, PyMem_Realloc, PyMem_Free
+from cpython.pyport cimport PY_SSIZE_T_MAX
 from libc.stdint cimport uint8_t, uint16_t, uint32_t, uint64_t, int8_t, int16_t, int32_t, int64_t
 from libc.string cimport memcpy
 
@@ -578,8 +579,8 @@ def copy_strips_from_buffer(
     cdef Py_ssize_t srcsize = src.shape[0]
     cdef Py_ssize_t dstsize = dst.shape[0]
     cdef Py_ssize_t write_off = 0
-    cdef const uint8_t* sp = &src[0]
-    cdef uint8_t* dp = &dst[0]
+    cdef const uint8_t* sp
+    cdef uint8_t* dp
     cdef uint64_t prev_end
     cdef bint contiguous = True
     cdef uint64_t total_bytes = 0
@@ -606,6 +607,10 @@ def copy_strips_from_buffer(
         total_bytes += nbytes
     if total_bytes > <uint64_t>dstsize:
         raise TiffError("TIFF: combined strip bytes overflow output buffer")
+    if total_bytes == 0:
+        return          # either buffer may be empty
+    sp = &src[0]
+    dp = &dst[0]
 
     if contiguous:
         # One big memcpy — equivalent to a sequential read of the whole
@@ -1246,6 +1251,11 @@ def decode_segments_into(segments, out, const Py_ssize_t[:, ::1] geometry, *,
                          f"({geometry.shape[0]}, {geometry.shape[1]})")
     if samples < 1 or segment_cols < 1:
         raise ValueError("samples and segment_cols must be positive")
+    if (itemsize < 1 or itemsize > PY_SSIZE_T_MAX // samples
+            or segment_cols > PY_SSIZE_T_MAX // pixel_bytes):
+        # row_bytes divides below, and must not have wrapped.
+        raise ValueError(f"segment rows of {segment_cols} x {samples} samples "
+                         f"cannot have itemsize {itemsize}")
     if predictor == 2 and itemsize not in (1, 2, 4, 8):
         raise ValueError(f"predictor 2 takes 1, 2, 4 or 8 byte samples, not {itemsize}")
     if predictor == 3 and itemsize not in (2, 4, 8):
@@ -1260,6 +1270,9 @@ def decode_segments_into(segments, out, const Py_ssize_t[:, ::1] geometry, *,
                 or dst_row + crop_rows > dst.shape[0]
                 or (dst_col + crop_cols) * pixel_bytes > dst.shape[1]):
             raise ValueError(f"segment {s} does not fit the output")
+        if dec_rows > PY_SSIZE_T_MAX // row_bytes:
+            # A tile's size comes from the file; the product must not wrap.
+            raise ValueError(f"segment {s} of {dec_rows} rows is too large")
         if dec_rows > max_rows:
             max_rows = dec_rows
     if codec == _SEG_EXTERNAL:

@@ -193,3 +193,23 @@ def test_a_worker_exception_is_not_swallowed(tmp_path, monkeypatch):
     with oc.get_codec("tiff").open(str(p), numthreads=4) as r:
         with pytest.raises(RuntimeError, match="batch exploded"):
             r.page(0).asarray(numthreads=4)
+
+
+@pytest.mark.parametrize("cols, itemsize", [(16, 0), (16, -1), (2**61, 8), (2**62, 8)])
+def test_segment_rows_without_a_size_are_refused(cols, itemsize):
+    # The bytes of one row divide the largest segment allowed: a row of none,
+    # or one whose size wrapped to none, ended the process on x86-64.
+    from opencodecs.codecs._tiff import SEGMENT_NONE, decode_segments_into
+    with pytest.raises(ValueError, match="itemsize"):
+        decode_segments_into(
+            [bytes(16)], np.zeros((4, 16), np.uint8), np.array([[4, 4, 1, 0, 0]], np.intp),
+            codec=SEGMENT_NONE, segment_cols=cols, samples=1, itemsize=itemsize, predictor=1)
+
+
+def test_copy_strips_takes_empty_buffers():
+    from opencodecs.codecs._tiff import TiffError, copy_strips_from_buffer
+    none, some = np.zeros(0, np.uint8), np.zeros(4, np.uint8)
+    copy_strips_from_buffer(none, some, [], [])
+    copy_strips_from_buffer(some, none, [0, 4], [0, 0])
+    with pytest.raises(TiffError):
+        copy_strips_from_buffer(none, some, [0], [1])

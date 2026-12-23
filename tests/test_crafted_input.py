@@ -566,3 +566,22 @@ def test_tiff_tags_that_describe_no_image():
                 for t, *v in page(38, 28)]
         both(cheap, tiff(wide, big=True, tail=pixels))
     """)
+
+
+def test_tiff_tile_size_whose_product_wraps():
+    # Rows times bytes in a row wrapped around 2**64 to a small number, and
+    # the rows were then copied at their full width.
+    _tiff_child("""
+        from opencodecs.codecs import _tiff
+        wide, rows = 2**32 - 1, 3 * 2**30 + 1          # rows * wide * 4 wraps
+        out = np.zeros((8, 32), np.uint8)
+        geometry = np.array([[rows, 8, 8, 0, 0]], np.intp)
+        for codec in (_tiff.SEGMENT_NONE, _tiff.SEGMENT_LZW, _tiff.SEGMENT_PACKBITS):
+            refuses(ValueError, _tiff.decode_segments_into, [bytes(64)], out, geometry,
+                    codec=codec, segment_cols=wide, samples=1, itemsize=4, predictor=1)
+        long = lambda v: (4, 1, struct.pack("<I", v))
+        for compression in (1, 5, 8, 32773):
+            both(cheap, tiff(page(8, 8, compression=compression, t258=(3, 1, struct.pack("<H", 32)),
+                                  t273=None, t279=None, t278=None, t322=long(wide), t323=long(rows),
+                                  t324=long(200), t325=long(64)), tail=bytes(300)))
+    """)
