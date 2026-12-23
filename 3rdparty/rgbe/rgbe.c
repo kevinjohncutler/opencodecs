@@ -133,6 +133,15 @@ static const float oc_rgbe_enc_scale[256] = {
     0x1p-118f, 0x1p-119f, 0x1p-120f, 0x1p-121f,
 };
 
+/* opencodecs: RGBE has no negative colors. Converting one to unsigned char
+   is undefined, and gave 0 on some CPUs and garbage on others. NaN is 0
+   too, and infinity 255. */
+static INLINE unsigned char
+oc_rgbe_byte(float x)
+{
+    return (unsigned char)(int)(x > 0.0f ? (x < 255.0f ? x : 255.0f) : 0.0f);
+}
+
 static INLINE void
 float2rgbe(
     unsigned char rgbe[4],
@@ -156,9 +165,9 @@ float2rgbe(
         memcpy(&bits, &v, sizeof(bits));
         biased = (bits >> 23) & 0xFFu;
         v = oc_rgbe_enc_scale[biased];
-        rgbe[0] = (unsigned char)(red * v);
-        rgbe[1] = (unsigned char)(green * v);
-        rgbe[2] = (unsigned char)(blue * v);
+        rgbe[0] = oc_rgbe_byte(red * v);
+        rgbe[1] = oc_rgbe_byte(green * v);
+        rgbe[2] = oc_rgbe_byte(blue * v);
         /* e + 128 where e == biased - 126 */
         rgbe[3] = (unsigned char)(biased + 2u);
     }

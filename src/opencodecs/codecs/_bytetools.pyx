@@ -1058,10 +1058,11 @@ def bitround_encode(values, int zero_bits, fill_bits=None):
     cdef uint64_t fill = 0 if fill_bits is None else <uint64_t> fill_bits
     cdef uint64_t one = 1
     cdef uint64_t ones = ~(<uint64_t> 0)
-    cdef uint64_t half = (one << zero_bits) >> 1
-    cdef uint64_t shave = ones << zero_bits
+    cdef uint64_t half, shave
     if not 0 <= zero_bits < 8 * itemsize:
         raise ValueError(f"bitround: zero_bits={zero_bits} out of range")
+    half = (one << zero_bits) >> 1
+    shave = ones << zero_bits
     if n == 0:
         return out
     if itemsize == 2:

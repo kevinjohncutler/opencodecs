@@ -960,9 +960,7 @@ static inline int rice_clz64(uint64_t x)
         fs = (b >> nbits) - 1; \
         b &= (1 << nbits) - 1; \
         /* loop over the next block */ \
-        imax = i + nblock; \
-        if (imax > nx) \
-            imax = nx; \
+        imax = nblock < nx - i ? i + nblock : nx; \
         if (fs < 0) { \
             /* low-entropy case, all zero differences */ \
             for (; i < imax; i++) array[i] = (T)lastpix; \
@@ -1079,9 +1077,7 @@ static inline int rice_clz64(uint64_t x)
             cnt -= fsbits; \
             if (fs > fsmax) \
                 break; /* never written: decode it cfitsio's way */ \
-            imax = i + nblock; \
-            if (imax > nx) \
-                imax = nx; \
+            imax = nblock < nx - i ? i + nblock : nx; \
             if (fs < 0) { \
                 for (; i < imax; i++) array[i] = (T)lastpix; \
             } else if (fs == fsmax) { \

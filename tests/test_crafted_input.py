@@ -372,3 +372,21 @@ def test_zfp_block_reads_stay_inside_the_stream():
                     np.empty((stop - start, 4, 4, 4), np.float32))
         refuses(ZfpError, _zfp.decode_block, whole[:-64], n - 1)
     """, _PRELUDE + _ZFP)
+
+
+def test_rgbe_writes_colors_without_a_byte_as_the_nearest_one():
+    # A negative, NaN, or infinite sample went through an undefined
+    # float-to-byte conversion, whose result depended on the CPU.
+    _need("_rgbe")
+    _child("""
+        from opencodecs.codecs import _rgbe
+        a = np.ones((4, 40, 3), np.float32)
+        a[0, :, 1] = -0.5
+        a[1, :, 2] = -1e30
+        a[2, :, 0] = np.nan
+        a[3] = -1
+        want = _rgbe.decode(_rgbe.encode(np.where(a > 0, a, 0).astype(np.float32)))
+        got = _rgbe.decode(_rgbe.encode(a))
+        assert np.array_equal(got[[0, 1, 3]], want[[0, 1, 3]])
+        assert np.all(got[2, :, 0] == 0)
+    """)

@@ -60,6 +60,18 @@ The following modifications have been made to the original code:
 #define max(a,b)        (((a)>(b))?(a):(b))
 #endif
 
+/* opencodecs: on damaged input the inverse transform's sums, products and
+   shifts leave the range of their type, which C leaves undefined. These do
+   them in the unsigned type and so wrap; a valid stream never gets there. */
+#define OC_ADD(x, y) ((int) ((unsigned int) (x) + (unsigned int) (y)))
+#define OC_SUB(x, y) ((int) ((unsigned int) (x) - (unsigned int) (y)))
+#define OC_MUL(x, y) ((int) ((unsigned int) (x) * (unsigned int) (y)))
+#define OC_SHL(x, n) ((int) ((unsigned int) (x) << (n)))
+#define OC_ADD64(x, y) ((LONGLONG) ((unsigned long long) (x) + (unsigned long long) (y)))
+#define OC_SUB64(x, y) ((LONGLONG) ((unsigned long long) (x) - (unsigned long long) (y)))
+#define OC_MUL64(x, y) ((LONGLONG) ((unsigned long long) (x) * (unsigned long long) (y)))
+#define OC_SHL64(x, n) ((LONGLONG) ((unsigned long long) (x) << (n)))
+
 static OC_THREAD_LOCAL long nextchar;
 /* opencodecs: cfitsio takes no input length, so a truncated or damaged
    stream read on past its buffer. Bytes past the end read as zero, and the
@@ -257,8 +269,8 @@ int *tmp;
 	bit1   = bit0 << 1;
 	bit2   = bit0 << 2;
 	mask0  = -bit0;
-	mask1  = mask0 << 1;
-	mask2  = mask0 << 2;
+	mask1  = -bit1;
+	mask2  = -bit2;
 	prnd0  = bit0 >> 1;
 	prnd1  = bit1 >> 1;
 	prnd2  = bit2 >> 1;
@@ -268,7 +280,7 @@ int *tmp;
 	/*
 	 * round h0 to multiple of bit2
 	 */
-	a[0] = (a[0] + ((a[0] >= 0) ? prnd2 : nrnd2)) & mask2;
+	a[0] = OC_ADD(a[0], (a[0] >= 0) ? prnd2 : nrnd2) & mask2;
 	/*
 	 * do log2n expansions
 	 *
@@ -323,9 +335,9 @@ int *tmp;
 				 * round hx and hy to multiple of bit1, hc to multiple of bit0
 				 * h0 is already a multiple of bit2
 				 */
-				hx = (hx + ((hx >= 0) ? prnd1 : nrnd1)) & mask1;
-				hy = (hy + ((hy >= 0) ? prnd1 : nrnd1)) & mask1;
-				hc = (hc + ((hc >= 0) ? prnd0 : nrnd0)) & mask0;
+				hx = OC_ADD(hx, (hx >= 0) ? prnd1 : nrnd1) & mask1;
+				hy = OC_ADD(hy, (hy >= 0) ? prnd1 : nrnd1) & mask1;
+				hc = OC_ADD(hc, (hc >= 0) ? prnd0 : nrnd0) & mask0;
 				/*
 				 * propagate bit0 of hc to hx,hy
 				 */
@@ -340,15 +352,15 @@ int *tmp;
 				 */
 				lowbit1 = (hc ^ hx ^ hy) & bit1;
 				h0 = (h0 >= 0)
-					? (h0 + lowbit0 - lowbit1)
-					: (h0 + ((lowbit0 == 0) ? lowbit1 : (lowbit0-lowbit1)));
+					? OC_ADD(h0, lowbit0 - lowbit1)
+					: OC_ADD(h0, (lowbit0 == 0) ? lowbit1 : (lowbit0-lowbit1));
 				/*
 				 * Divide sums by 2 (4 last time)
 				 */
-				a[s10+1] = (h0 + hx + hy + hc) >> shift;
-				a[s10  ] = (h0 + hx - hy - hc) >> shift;
-				a[s00+1] = (h0 - hx + hy - hc) >> shift;
-				a[s00  ] = (h0 - hx - hy + hc) >> shift;
+				a[s10+1] = OC_ADD(OC_ADD(h0, hx), OC_ADD(hy, hc)) >> shift;
+				a[s10  ] = OC_SUB(OC_ADD(h0, hx), OC_ADD(hy, hc)) >> shift;
+				a[s00+1] = OC_ADD(OC_SUB(h0, hx), OC_SUB(hy, hc)) >> shift;
+				a[s00  ] = OC_SUB(OC_SUB(h0, hx), OC_SUB(hy, hc)) >> shift;
 				s00 += 2;
 				s10 += 2;
 			}
@@ -359,11 +371,11 @@ int *tmp;
 				 */
 				h0 = a[s00  ];
 				hx = a[s10  ];
-				hx = ((hx >= 0) ? (hx+prnd1) : (hx+nrnd1)) & mask1;
+				hx = OC_ADD(hx, (hx >= 0) ? prnd1 : nrnd1) & mask1;
 				lowbit1 = hx & bit1;
 				h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1);
-				a[s10  ] = (h0 + hx) >> shift;
-				a[s00  ] = (h0 - hx) >> shift;
+				a[s10  ] = OC_ADD(h0, hx) >> shift;
+				a[s00  ] = OC_SUB(h0, hx) >> shift;
 			}
 		}
 		if (oddx) {
@@ -375,11 +387,11 @@ int *tmp;
 			for (j = 0; j<nytop-oddy; j += 2) {
 				h0 = a[s00  ];
 				hy = a[s00+1];
-				hy = ((hy >= 0) ? (hy+prnd1) : (hy+nrnd1)) & mask1;
+				hy = OC_ADD(hy, (hy >= 0) ? prnd1 : nrnd1) & mask1;
 				lowbit1 = hy & bit1;
 				h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1);
-				a[s00+1] = (h0 + hy) >> shift;
-				a[s00  ] = (h0 - hy) >> shift;
+				a[s00+1] = OC_ADD(h0, hy) >> shift;
+				a[s00  ] = OC_SUB(h0, hy) >> shift;
 				s00 += 2;
 			}
 			if (oddy) {
@@ -449,8 +461,8 @@ LONGLONG *tmp;
 	bit1   = bit0 << 1;
 	bit2   = bit0 << 2;
 	mask0  = -bit0;
-	mask1  = mask0 << 1;
-	mask2  = mask0 << 2;
+	mask1  = -bit1;
+	mask2  = -bit2;
 	prnd0  = bit0 >> 1;
 	prnd1  = bit1 >> 1;
 	prnd2  = bit2 >> 1;
@@ -460,7 +472,7 @@ LONGLONG *tmp;
 	/*
 	 * round h0 to multiple of bit2
 	 */
-	a[0] = (a[0] + ((a[0] >= 0) ? prnd2 : nrnd2)) & mask2;
+	a[0] = OC_ADD64(a[0], (a[0] >= 0) ? prnd2 : nrnd2) & mask2;
 	/*
 	 * do log2n expansions
 	 *
@@ -515,9 +527,9 @@ LONGLONG *tmp;
 				 * round hx and hy to multiple of bit1, hc to multiple of bit0
 				 * h0 is already a multiple of bit2
 				 */
-				hx = (hx + ((hx >= 0) ? prnd1 : nrnd1)) & mask1;
-				hy = (hy + ((hy >= 0) ? prnd1 : nrnd1)) & mask1;
-				hc = (hc + ((hc >= 0) ? prnd0 : nrnd0)) & mask0;
+				hx = OC_ADD64(hx, (hx >= 0) ? prnd1 : nrnd1) & mask1;
+				hy = OC_ADD64(hy, (hy >= 0) ? prnd1 : nrnd1) & mask1;
+				hc = OC_ADD64(hc, (hc >= 0) ? prnd0 : nrnd0) & mask0;
 				/*
 				 * propagate bit0 of hc to hx,hy
 				 */
@@ -532,15 +544,15 @@ LONGLONG *tmp;
 				 */
 				lowbit1 = (hc ^ hx ^ hy) & bit1;
 				h0 = (h0 >= 0)
-					? (h0 + lowbit0 - lowbit1)
-					: (h0 + ((lowbit0 == 0) ? lowbit1 : (lowbit0-lowbit1)));
+					? OC_ADD64(h0, lowbit0 - lowbit1)
+					: OC_ADD64(h0, (lowbit0 == 0) ? lowbit1 : (lowbit0-lowbit1));
 				/*
 				 * Divide sums by 2 (4 last time)
 				 */
-				a[s10+1] = (h0 + hx + hy + hc) >> shift;
-				a[s10  ] = (h0 + hx - hy - hc) >> shift;
-				a[s00+1] = (h0 - hx + hy - hc) >> shift;
-				a[s00  ] = (h0 - hx - hy + hc) >> shift;
+				a[s10+1] = OC_ADD64(OC_ADD64(h0, hx), OC_ADD64(hy, hc)) >> shift;
+				a[s10  ] = OC_SUB64(OC_ADD64(h0, hx), OC_ADD64(hy, hc)) >> shift;
+				a[s00+1] = OC_ADD64(OC_SUB64(h0, hx), OC_SUB64(hy, hc)) >> shift;
+				a[s00  ] = OC_SUB64(OC_SUB64(h0, hx), OC_SUB64(hy, hc)) >> shift;
 				s00 += 2;
 				s10 += 2;
 			}
@@ -551,11 +563,11 @@ LONGLONG *tmp;
 				 */
 				h0 = a[s00  ];
 				hx = a[s10  ];
-				hx = ((hx >= 0) ? (hx+prnd1) : (hx+nrnd1)) & mask1;
+				hx = OC_ADD64(hx, (hx >= 0) ? prnd1 : nrnd1) & mask1;
 				lowbit1 = hx & bit1;
 				h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1);
-				a[s10  ] = (h0 + hx) >> shift;
-				a[s00  ] = (h0 - hx) >> shift;
+				a[s10  ] = OC_ADD64(h0, hx) >> shift;
+				a[s00  ] = OC_SUB64(h0, hx) >> shift;
 			}
 		}
 		if (oddx) {
@@ -567,11 +579,11 @@ LONGLONG *tmp;
 			for (j = 0; j<nytop-oddy; j += 2) {
 				h0 = a[s00  ];
 				hy = a[s00+1];
-				hy = ((hy >= 0) ? (hy+prnd1) : (hy+nrnd1)) & mask1;
+				hy = OC_ADD64(hy, (hy >= 0) ? prnd1 : nrnd1) & mask1;
 				lowbit1 = hy & bit1;
 				h0 = (h0 >= 0) ? (h0 - lowbit1) : (h0 + lowbit1);
-				a[s00+1] = (h0 + hy) >> shift;
-				a[s00  ] = (h0 - hy) >> shift;
+				a[s00+1] = OC_ADD64(h0, hy) >> shift;
+				a[s00  ] = OC_SUB64(h0, hy) >> shift;
 				s00 += 2;
 			}
 			if (oddy) {
@@ -719,7 +731,7 @@ int scale;			 truncation scale factor that was used
 int i, j;
 int ny2, s10, s00, diff, dmax, dmin, s, smax;
 int hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2;
-int m1,m2;
+int m1, m2, sxy, dxy;
 
 	/*
 	 * Maximum change in coefficients is determined by scale factor.
@@ -751,12 +763,12 @@ int m1,m2;
 			/*
 			 * diff = 8 * hx slope that would match h0 in neighboring zones
 			 */
-			diff = hp-hm;
+			diff = OC_SUB(hp, hm);
 			/*
 			 * monotonicity constraints on diff
 			 */
-			dmax = max( min( (hp-h0), (h0-hm) ), 0 ) << 2;
-			dmin = min( max( (hp-h0), (h0-hm) ), 0 ) << 2;
+			dmax = OC_SHL(max( min( OC_SUB(hp, h0), OC_SUB(h0, hm) ), 0 ), 2);
+			dmin = OC_SHL(min( max( OC_SUB(hp, h0), OC_SUB(h0, hm) ), 0 ), 2);
 			/*
 			 * if monotonicity would set slope = 0 then don't change hx.
 			 * note dmax>=0, dmin<=0.
@@ -768,10 +780,10 @@ int m1,m2;
 				 * Careful with rounding negative numbers when using
 				 * shift for divide by 8.
 				 */
-				s = diff-(a[s10]<<3);
+				s = OC_SUB(diff, OC_SHL(a[s10], 3));
 				s = (s>=0) ? (s>>3) : ((s+7)>>3) ;
 				s = max( min(s, smax), -smax);
-				a[s10] = a[s10]+s;
+				a[s10] = OC_ADD(a[s10], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -787,15 +799,15 @@ int m1,m2;
 			hm = a[s00-2];
 			h0 = a[s00];
 			hp = a[s00+2];
-			diff = hp-hm;
-			dmax = max( min( (hp-h0), (h0-hm) ), 0 ) << 2;
-			dmin = min( max( (hp-h0), (h0-hm) ), 0 ) << 2;
+			diff = OC_SUB(hp, hm);
+			dmax = OC_SHL(max( min( OC_SUB(hp, h0), OC_SUB(h0, hm) ), 0 ), 2);
+			dmin = OC_SHL(min( max( OC_SUB(hp, h0), OC_SUB(h0, hm) ), 0 ), 2);
 			if (dmin < dmax) {
 				diff = max( min(diff, dmax), dmin);
-				s = diff-(a[s00+1]<<3);
+				s = OC_SUB(diff, OC_SHL(a[s00+1], 3));
 				s = (s>=0) ? (s>>3) : ((s+7)>>3) ;
 				s = max( min(s, smax), -smax);
-				a[s00+1] = a[s00+1]+s;
+				a[s00+1] = OC_ADD(a[s00+1], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -825,21 +837,23 @@ int m1,m2;
 			/*
 			 * diff = 64 * hc value that would match h0 in neighboring zones
 			 */
-			diff = hpp + hmm - hmp - hpm;
+			diff = OC_SUB(OC_ADD(hpp, hmm), OC_ADD(hmp, hpm));
 			/*
 			 * 2 times x,y slopes in this zone
 			 */
-			hx2 = a[s10  ]<<1;
-			hy2 = a[s00+1]<<1;
+			hx2 = OC_SHL(a[s10  ], 1);
+			hy2 = OC_SHL(a[s00+1], 1);
 			/*
 			 * monotonicity constraints on diff
 			 */
-			m1 = min(max(hpp-h0,0)-hx2-hy2, max(h0-hpm,0)+hx2-hy2);
-			m2 = min(max(h0-hmp,0)-hx2+hy2, max(hmm-h0,0)+hx2+hy2);
-			dmax = min(m1,m2) << 4;
-			m1 = max(min(hpp-h0,0)-hx2-hy2, min(h0-hpm,0)+hx2-hy2);
-			m2 = max(min(h0-hmp,0)-hx2+hy2, min(hmm-h0,0)+hx2+hy2);
-			dmin = max(m1,m2) << 4;
+			sxy = OC_ADD(hx2, hy2);
+			dxy = OC_SUB(hx2, hy2);
+			m1 = min(OC_SUB(max(OC_SUB(hpp, h0),0), sxy), OC_ADD(max(OC_SUB(h0, hpm),0), dxy));
+			m2 = min(OC_SUB(max(OC_SUB(h0, hmp),0), dxy), OC_ADD(max(OC_SUB(hmm, h0),0), sxy));
+			dmax = OC_SHL(min(m1,m2), 4);
+			m1 = max(OC_SUB(min(OC_SUB(hpp, h0),0), sxy), OC_ADD(min(OC_SUB(h0, hpm),0), dxy));
+			m2 = max(OC_SUB(min(OC_SUB(h0, hmp),0), dxy), OC_ADD(min(OC_SUB(hmm, h0),0), sxy));
+			dmin = OC_SHL(max(m1,m2), 4);
 			/*
 			 * if monotonicity would set slope = 0 then don't change hc.
 			 * note dmax>=0, dmin<=0.
@@ -851,10 +865,10 @@ int m1,m2;
 				 * Careful with rounding negative numbers when using
 				 * shift for divide by 64.
 				 */
-				s = diff-(a[s10+1]<<6);
+				s = OC_SUB(diff, OC_SHL(a[s10+1], 6));
 				s = (s>=0) ? (s>>6) : ((s+63)>>6) ;
 				s = max( min(s, smax), -smax);
-				a[s10+1] = a[s10+1]+s;
+				a[s10+1] = OC_ADD(a[s10+1], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -873,7 +887,7 @@ int scale;			 truncation scale factor that was used
 {
 int i, j;
 int ny2, s10, s00;
-LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1, m2;
+LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1, m2, sxy, dxy;
 
 	/*
 	 * Maximum change in coefficients is determined by scale factor.
@@ -905,12 +919,12 @@ LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1
 			/*
 			 * diff = 8 * hx slope that would match h0 in neighboring zones
 			 */
-			diff = hp-hm;
+			diff = OC_SUB64(hp, hm);
 			/*
 			 * monotonicity constraints on diff
 			 */
-			dmax = max( min( (hp-h0), (h0-hm) ), 0 ) << 2;
-			dmin = min( max( (hp-h0), (h0-hm) ), 0 ) << 2;
+			dmax = OC_SHL64(max( min( OC_SUB64(hp, h0), OC_SUB64(h0, hm) ), 0 ), 2);
+			dmin = OC_SHL64(min( max( OC_SUB64(hp, h0), OC_SUB64(h0, hm) ), 0 ), 2);
 			/*
 			 * if monotonicity would set slope = 0 then don't change hx.
 			 * note dmax>=0, dmin<=0.
@@ -922,10 +936,10 @@ LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1
 				 * Careful with rounding negative numbers when using
 				 * shift for divide by 8.
 				 */
-				s = diff-(a[s10]<<3);
+				s = OC_SUB64(diff, OC_SHL64(a[s10], 3));
 				s = (s>=0) ? (s>>3) : ((s+7)>>3) ;
 				s = max( min(s, smax), -smax);
-				a[s10] = a[s10]+s;
+				a[s10] = OC_ADD64(a[s10], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -941,15 +955,15 @@ LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1
 			hm = a[s00-2];
 			h0 = a[s00];
 			hp = a[s00+2];
-			diff = hp-hm;
-			dmax = max( min( (hp-h0), (h0-hm) ), 0 ) << 2;
-			dmin = min( max( (hp-h0), (h0-hm) ), 0 ) << 2;
+			diff = OC_SUB64(hp, hm);
+			dmax = OC_SHL64(max( min( OC_SUB64(hp, h0), OC_SUB64(h0, hm) ), 0 ), 2);
+			dmin = OC_SHL64(min( max( OC_SUB64(hp, h0), OC_SUB64(h0, hm) ), 0 ), 2);
 			if (dmin < dmax) {
 				diff = max( min(diff, dmax), dmin);
-				s = diff-(a[s00+1]<<3);
+				s = OC_SUB64(diff, OC_SHL64(a[s00+1], 3));
 				s = (s>=0) ? (s>>3) : ((s+7)>>3) ;
 				s = max( min(s, smax), -smax);
-				a[s00+1] = a[s00+1]+s;
+				a[s00+1] = OC_ADD64(a[s00+1], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -979,21 +993,23 @@ LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1
 			/*
 			 * diff = 64 * hc value that would match h0 in neighboring zones
 			 */
-			diff = hpp + hmm - hmp - hpm;
+			diff = OC_SUB64(OC_ADD64(hpp, hmm), OC_ADD64(hmp, hpm));
 			/*
 			 * 2 times x,y slopes in this zone
 			 */
-			hx2 = a[s10  ]<<1;
-			hy2 = a[s00+1]<<1;
+			hx2 = OC_SHL64(a[s10  ], 1);
+			hy2 = OC_SHL64(a[s00+1], 1);
 			/*
 			 * monotonicity constraints on diff
 			 */
-			m1 = min(max(hpp-h0,0)-hx2-hy2, max(h0-hpm,0)+hx2-hy2);
-			m2 = min(max(h0-hmp,0)-hx2+hy2, max(hmm-h0,0)+hx2+hy2);
-			dmax = min(m1,m2) << 4;
-			m1 = max(min(hpp-h0,0)-hx2-hy2, min(h0-hpm,0)+hx2-hy2);
-			m2 = max(min(h0-hmp,0)-hx2+hy2, min(hmm-h0,0)+hx2+hy2);
-			dmin = max(m1,m2) << 4;
+			sxy = OC_ADD64(hx2, hy2);
+			dxy = OC_SUB64(hx2, hy2);
+			m1 = min(OC_SUB64(max(OC_SUB64(hpp, h0),0), sxy), OC_ADD64(max(OC_SUB64(h0, hpm),0), dxy));
+			m2 = min(OC_SUB64(max(OC_SUB64(h0, hmp),0), dxy), OC_ADD64(max(OC_SUB64(hmm, h0),0), sxy));
+			dmax = OC_SHL64(min(m1,m2), 4);
+			m1 = max(OC_SUB64(min(OC_SUB64(hpp, h0),0), sxy), OC_ADD64(min(OC_SUB64(h0, hpm),0), dxy));
+			m2 = max(OC_SUB64(min(OC_SUB64(h0, hmp),0), dxy), OC_ADD64(min(OC_SUB64(hmm, h0),0), sxy));
+			dmin = OC_SHL64(max(m1,m2), 4);
 			/*
 			 * if monotonicity would set slope = 0 then don't change hc.
 			 * note dmax>=0, dmin<=0.
@@ -1005,10 +1021,10 @@ LONGLONG hm, h0, hp, hmm, hpm, hmp, hpp, hx2, hy2, diff, dmax, dmin, s, smax, m1
 				 * Careful with rounding negative numbers when using
 				 * shift for divide by 64.
 				 */
-				s = diff-(a[s10+1]<<6);
+				s = OC_SUB64(diff, OC_SHL64(a[s10+1], 6));
 				s = (s>=0) ? (s>>6) : ((s+63)>>6) ;
 				s = max( min(s, smax), -smax);
-				a[s10+1] = a[s10+1]+s;
+				a[s10+1] = OC_ADD64(a[s10+1], s);
 			}
 			s00 += 2;
 			s10 += 2;
@@ -1038,7 +1054,7 @@ int *p;
 	 * multiply by scale
 	 */
 	if (scale <= 1) return;
-	for (p=a; p <= &a[nx*ny-1]; p++) *p = (*p)*scale;
+	for (p=a; p <= &a[nx*ny-1]; p++) *p = OC_MUL(*p, scale);
 }
 /*  ############################################################################  */
 static void
@@ -1052,7 +1068,7 @@ LONGLONG *p, scale64;
 	if (scale <= 1) return;
 	scale64 = (LONGLONG) scale;   /* use a 64-bit int for efficiency in the big loop */
 	
-	for (p=a; p <= &a[nx*ny-1]; p++) *p = (*p)*scale64;
+	for (p=a; p <= &a[nx*ny-1]; p++) *p = OC_MUL64(*p, scale64);
 }
 
 /*  ############################################################################  */

@@ -207,7 +207,7 @@ int pl_l2pi (short *ll_src, size_t srclen, int xs, int *px_dst, int npix)
     llfirt = 4;
     goto L111;
 L110:
-    lllen = (ll_src[5] << 15) + ll_src[4];
+    lllen = ll_src[5] * 32768 + ll_src[4];
     llfirt = ll_src[2] + 1;
 L111:
     if (! (npix <= 0 || lllen <= 0)) {
@@ -278,20 +278,20 @@ L220:
            ret_val = -1;
            goto L100;
         }
-        pv = (ll_src[ip + 1] << 12) + data;
+        pv = ll_src[ip + 1] * 4096 + data;
         skipwd = 1;
         goto L151;
 L230:
-        pv += data;
+        pv = (int) ((unsigned int) pv + data);
         goto L151;
 L240:
-        pv -= data;
+        pv = (int) ((unsigned int) pv - data);
         goto L151;
 L250:
-        pv += data;
+        pv = (int) ((unsigned int) pv + data);
         goto L91;
 L260:
-        pv -= data;
+        pv = (int) ((unsigned int) pv - data);
 L91:
         if (! (x1 >= xs && x1 <= xe)) {
             goto L270;
