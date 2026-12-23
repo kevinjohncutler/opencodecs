@@ -10,7 +10,7 @@ Versions follow the same ``YYYY.M.D`` cadence as upstream when we
 publish; the entries below cluster work by date rather than by
 release because most of it has shipped continuously to ``main``.
 
-0.8.1 (unreleased)
+0.8.1 (2026-12-23)
 ------------------
 
 A security release: 0.8.0 with fixes for files that could run code, read
