@@ -1262,6 +1262,11 @@ typedef struct oc_iv {
     size_t n;
 } oc_iv;
 
+static int oc_is_sof(uint8_t m)
+{
+    return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC;
+}
+
 /* Segments of a stream from SOI up to and including SOS (or EOI for a
  * tables-only stream). Returns the number of segments, or -1. *end is the
  * offset just past the last segment parsed. */
@@ -1293,6 +1298,10 @@ static int oc_segments(const uint8_t *p, size_t n, oc_seg *segs, int maxseg,
         len = ((size_t)p[i + 2] << 8) | p[i + 3];
         if (len < 2 || i + 2 + len > n)
             return -1;
+        /* The fields read by position: SOF through its component count,
+         * and the DRI interval. */
+        if ((oc_is_sof(m) && len < 8) || (m == 0xDD && len < 4))
+            return -1;
         segs[k].marker = m;
         segs[k].off = i;
         segs[k].len = len + 2;
@@ -1306,11 +1315,6 @@ static int oc_segments(const uint8_t *p, size_t n, oc_seg *segs, int maxseg,
         }
     }
     return -1;
-}
-
-static int oc_is_sof(uint8_t m)
-{
-    return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC;
 }
 
 /* The segments two tiles must share byte for byte to be joined. */

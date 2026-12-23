@@ -157,3 +157,15 @@ def test_transcode_checks_the_crop_size_before_narrowing_it():
             a = _jpeg.decode(transcode(jpeg(64, 64, 1), crop=crop))
             assert a.shape == (16, 32) and (a == 128).all(), crop
     """)
+
+
+@needs_guard_page
+def test_merge_refuses_segments_too_short_for_their_fields():
+    _jpeg_child("""
+        segs, rest = split(jpeg(32, 32, 1))
+        for short in (b"\\xff\\xc0\\x00\\x02", b"\\xff\\xc0\\x00\\x07\\x08\\x00\\x20\\x00\\x20",
+                      b"\\xff\\xdd\\x00\\x02", b"\\xff\\xdd\\x00\\x03\\x00"):
+            j = join([bytearray(short)] + segs, rest)
+            refuses(ValueError, merge, [guarded(j), guarded(j)], tiles=(2, 1))
+            refuses(ValueError, merge, [guarded(j)])
+    """)
