@@ -243,7 +243,7 @@ def decode_bgr24_to_rgb(const uint8_t[::1] src, int width, int height,
     oc_swap_rb24.
     """
     cdef:
-        Py_ssize_t row_bytes = width * 3
+        Py_ssize_t row_bytes = <Py_ssize_t> width * 3
         Py_ssize_t stride = ((row_bytes + 3) // 4) * 4
         Py_ssize_t expected = <Py_ssize_t> height * stride
         cnp.ndarray rgb
@@ -281,7 +281,7 @@ def decode_bgra32_to_rgba(const uint8_t[::1] src, int width, int height,
         cnp.ndarray rgba
         uint8_t* dst
         const uint8_t* row
-        Py_ssize_t row_bytes = width * 4
+        Py_ssize_t row_bytes = <Py_ssize_t> width * 4
         Py_ssize_t y, x
 
     if src.shape[0] < expected:

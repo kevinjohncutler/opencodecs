@@ -254,3 +254,18 @@ def test_plio_reads_no_header_past_a_short_payload():
             a = decode_raw(guarded(np.array(words, ">i2").tobytes()), nelements=16)
             assert a.tolist() == [value] * 16
     """)
+
+
+@pytest.mark.skipif(sys.maxsize < 2**32, reason="needs a 64-bit address space")
+def test_bmp_row_size_does_not_wrap():
+    # 1431655766 * 3 is 2 in 32 bits, which 64 bytes of pixels satisfy.
+    _need("_bmp")
+    _child("""
+        from opencodecs.codecs import _bmp
+        for top_down in (0, 1):
+            for width in (1431655766, 2**31 - 1):
+                refuses(_bmp.BmpEncodeError, _bmp.decode_bgr24_to_rgb,
+                        bytes(64), width, 1, top_down)
+                refuses(_bmp.BmpEncodeError, _bmp.decode_bgra32_to_rgba,
+                        bytes(64), width, 1, top_down)
+    """)
