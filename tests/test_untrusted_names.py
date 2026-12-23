@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import pickle
 import struct
+import subprocess
+import sys
 import threading
 import urllib.request
 
@@ -630,3 +633,120 @@ def test_only_http_urls_are_opened(tmp_path):
         DicomwebClient(tmp_path.as_uri()).list_instances("1", "2")
     with pytest.raises(ValueError, match="http"):
         http_fetch_all(target.as_uri())
+
+
+# --- libraries -----------------------------------------------------------
+
+@pytest.mark.parametrize("found", ["liblcms2.dylib", "liblcms2.so.2", "lcms2.dll"])
+def test_cms_ignores_a_library_in_the_current_directory(tmp_path, monkeypatch, found):
+    from opencodecs import _cms_codec as cms
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / found).write_bytes(b"not the installed library")
+    loaded = []
+
+    def load(name, *args, **kwargs):
+        loaded.append(name)
+        raise OSError(f"{name} not loaded by this test")
+
+    monkeypatch.setattr(cms, "_LCMS2", None)
+    monkeypatch.setattr(cms, "_LCMS2_ERROR", None)
+    monkeypatch.setattr(cms.ctypes, "CDLL", load)
+    monkeypatch.setattr(cms.ctypes.util, "find_library", lambda name: found)
+    with pytest.raises(ImportError):
+        cms._load_lcms2()
+    assert loaded and found not in loaded
+
+
+@pytest.mark.skipif(not os.path.splitdrive(os.getcwd())[0], reason="needs drive letters")
+def test_libraries_are_not_loaded_from_the_current_drive(tmp_path, monkeypatch):
+    """A path that is absolute on macOS lacks the drive letter on Windows, which
+    looks for it on the current drive: a stick or a share that holds the data."""
+    from opencodecs import _cms_codec as cms
+    from opencodecs.backends import BackendUnavailable, _imageio
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "lib.dll").write_bytes(b"not the installed library")
+    without_drive = os.path.splitdrive(tmp_path / "lib.dll")[1]
+    assert os.path.exists(without_drive)
+    loaded = []
+
+    def load(name, *args, **kwargs):
+        loaded.append(name)
+        raise OSError(f"{name} not loaded by this test")
+
+    monkeypatch.setattr(cms, "_LCMS2", None)
+    monkeypatch.setattr(cms, "_LCMS2_ERROR", None)
+    monkeypatch.setattr(cms.ctypes, "CDLL", load)
+    monkeypatch.setattr(cms.ctypes.util, "find_library", lambda name: without_drive)
+    with pytest.raises(ImportError):
+        cms._load_lcms2()
+    assert loaded and without_drive not in loaded
+    loaded.clear()
+    with pytest.raises(BackendUnavailable):
+        _imageio.load()
+    assert not loaded
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the folder is the system's elsewhere")
+@pytest.mark.parametrize("chosen", [None, "C:\\\\my-plugins"])
+def test_libheif_does_not_load_plugins_of_its_build_machine(chosen):
+    """conda-forge's libheif loads every DLL in D:/bld/.../lib/libheif."""
+    pytest.importorskip("opencodecs.codecs._heif")
+    env = {k: v for k, v in os.environ.items() if k != "LIBHEIF_PLUGIN_PATH"}
+    if chosen:
+        env["LIBHEIF_PLUGIN_PATH"] = chosen
+    done = subprocess.run([sys.executable, "-c", """
+import os
+names, put = [], os.putenv
+def putenv(name, value):
+    names.append((name, value))
+    put(name, value)
+os.putenv = putenv
+from opencodecs.codecs import _heif
+try:
+    _heif.frame_count(b"no file")
+except _heif.HeifError:
+    pass
+folder = [v for k, v in names if k == "LIBHEIF_PLUGIN_PATH"]
+print(folder and not os.path.exists(folder[0]), os.environ.get("LIBHEIF_PLUGIN_PATH"))
+"""], env=env, capture_output=True, text=True, timeout=120)
+    assert done.stdout.split() == (["[]", chosen] if chosen else ["True", "None"]), done.stderr
+
+
+# --- the extension loader ------------------------------------------------
+
+def test_only_a_checkout_loads_extensions_from_build(tmp_path, monkeypatch):
+    from opencodecs import codecs
+
+    for package, expected in ((tmp_path / "target" / "opencodecs" / "codecs", 0),
+                              (tmp_path / "src" / "opencodecs" / "codecs", 1)):
+        package.mkdir(parents=True)
+        (tmp_path / "build" / "lib.any" / "opencodecs" / "codecs").mkdir(
+            parents=True, exist_ok=True)
+        monkeypatch.setattr(codecs, "_THIS_DIR", package)
+        assert len(codecs._build_lib_search_paths()) == expected
+
+
+def test_cached_extension_appears_whole(tmp_path, monkeypatch):
+    import shutil
+
+    from opencodecs import codecs
+
+    source = tmp_path / "_x.so"
+    source.write_bytes(CANARY)
+    cached = tmp_path / "cache" / "1_64" / "_x.so"
+
+    def interrupted(src, dst):
+        with open(dst, "wb") as f:
+            f.write(CANARY[:9])
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            codecs._copy_off_remote(source, cached)
+    assert list(cached.parent.iterdir()) == []
+    codecs._copy_off_remote(source, cached)
+    assert cached.read_bytes() == CANARY
+    assert list(cached.parent.iterdir()) == [cached]

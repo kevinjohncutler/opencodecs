@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import os
 import threading
 from typing import Any
 
@@ -73,6 +74,14 @@ def _load_lcms2():
     last_err = None
     for c in candidates:
         if not c:
+            continue
+        if os.path.abspath(c) != c and os.path.exists(c):
+            # find_library and the loader on macOS look for a bare name in
+            # the current directory first, and Windows looks for a path
+            # without a drive letter on the current drive. Those often hold
+            # data from somewhere else, and loading a library runs it.
+            last_err = OSError(
+                f"{c} in the current directory or drive is not used")
             continue
         try:
             lib = ctypes.CDLL(c)

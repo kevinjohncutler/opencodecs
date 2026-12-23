@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ctypes as C
 import logging
+import os
 import struct
 import threading
 
@@ -76,6 +77,9 @@ class _Api:
     """The CoreFoundation, CoreGraphics, ImageIO and vImage entry points."""
 
     def __init__(self):
+        if os.path.abspath(_FRAMEWORK) != _FRAMEWORK:
+            # Windows would look for it on the current drive.
+            raise OSError(f"{_FRAMEWORK} is not an absolute path here")
         cf = C.CDLL(_FRAMEWORK.format("CoreFoundation"))
         cg = C.CDLL(_FRAMEWORK.format("CoreGraphics"))
         io = C.CDLL(_FRAMEWORK.format("ImageIO"))

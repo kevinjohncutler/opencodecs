@@ -151,6 +151,10 @@ def _build_lib_search_paths() -> list[Path]:
     ``_find_so`` picks the newest matching artifact by mtime.
     """
     # _THIS_DIR is .../src/opencodecs/codecs/ → repo root is 3 dirs up.
+    # An installed package has no src/, and a build/ folder that happens to
+    # lie above it (``pip install --target``) is not this project's.
+    if _THIS_DIR.parent.parent.name != "src":
+        return []
     repo_root = _THIS_DIR.parent.parent.parent
     build_root = repo_root / "build"
     if not build_root.is_dir():
@@ -256,15 +260,29 @@ def _local_cache_path(src: Path) -> Path:
 
 
 def _copy_off_remote(src: Path, dst: Path) -> None:  # pragma: no cover - first-import-only
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
-    dst.chmod(0o755)
-    if sys.platform == "darwin":
-        # cp from an SMB mount inherits com.apple.quarantine; strip it.
-        subprocess.run(
-            ["xattr", "-d", "com.apple.quarantine", str(dst)],
-            check=False, stderr=subprocess.DEVNULL,
-        )
+    import tempfile
+    dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Under another name until it is whole: another process that finds
+    # ``dst`` loads it, and an interrupted copy would stay there for good.
+    handle, name = tempfile.mkstemp(dir=dst.parent)
+    os.close(handle)
+    part = Path(name)
+    try:
+        shutil.copyfile(src, part)
+        part.chmod(0o755)
+        if sys.platform == "darwin":
+            # cp from an SMB mount inherits com.apple.quarantine; strip it.
+            subprocess.run(
+                ["xattr", "-d", "com.apple.quarantine", str(part)],
+                check=False, stderr=subprocess.DEVNULL,
+            )
+        try:
+            part.replace(dst)
+        except PermissionError:     # Windows, where another process loaded it
+            if not dst.exists():
+                raise
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def _load_extension(basename: str):
