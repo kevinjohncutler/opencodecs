@@ -233,22 +233,36 @@ def _verbosity(verbose):
 
 
 cdef void _msg_handlers(opj_codec_t* codec, msg_log* log, int v) noexcept:
-    """Route OpenJPEG's messages for ``codec`` into ``log`` per verbose."""
-    if v > 0:
-        opj_set_error_handler(codec, _msg_error, <void*> log)
+    """Route OpenJPEG's messages for ``codec`` into ``log`` per verbose;
+    errors always, for the exception's text."""
+    opj_set_error_handler(codec, _msg_error, <void*> log)
     if v > 1:
         opj_set_warning_handler(codec, _msg_warning, <void*> log)
     if v > 2:
         opj_set_info_handler(codec, _msg_info, <void*> log)
 
 
-cdef void _msg_flush(msg_log* log):
-    """Log the collected messages, as imagecodecs words them; free them."""
+cdef str _msg_reason(msg_log* log):
+    """OpenJPEG's last error, as ``": text"``, or nothing."""
+    cdef size_t pos = 0
+    cdef size_t n
+    text = b''
+    while pos < log.size:
+        n = strlen(log.buf + pos + 1)
+        if log.buf[pos] == b'E':
+            text = (log.buf + pos + 1)[:n]
+        pos += n + 2
+    return ': ' + text.decode('utf-8', 'replace').strip() if text else ''
+
+
+cdef void _msg_flush(msg_log* log, int v):
+    """Log the collected messages, as imagecodecs words them, unless
+    verbose is 0; free them."""
     cdef size_t pos = 0
     cdef size_t n
     cdef char kind
     try:
-        while pos < log.size:
+        while v > 0 and pos < log.size:
             kind = log.buf[pos]
             n = strlen(log.buf + pos + 1)
             text = (log.buf + pos + 1)[:n].decode('utf-8', 'replace')
@@ -427,7 +441,7 @@ def decode(data, *, numthreads: int | None = None, reduce: int = 0,
         if codec != NULL:
             opj_destroy_codec(codec)
         opj_stream_destroy(stream)
-        _msg_flush(&mlog)
+        _msg_flush(&mlog, vlevel)
         if rdbuf.source != NULL:
             data.raise_error()
 
@@ -850,6 +864,8 @@ cdef cnp.ndarray _image_to_ndarray(opj_image_t* image, object out,
     sgnd = image.comps[0].sgnd
 
     for c in range(numcomps):
+        if image.comps[c].data == NULL:
+            raise Jpeg2kError(f'component {c} was not decoded')
         if image.comps[c].w != width or image.comps[c].h != height:
             raise Jpeg2kError(
                 'JPEG-2000: components have differing sizes (subsampled?); '
@@ -1004,6 +1020,153 @@ def _numresolution(height, width, resolutions):
     return min(max(n, 1), limit)
 
 
+# OpenJPEG codes a coefficient, divided by its band's step, as an int32
+# with 6 fractional bits, and does not check that it fits: one of 2**25 or
+# more comes out as another value. These are the largest there can be, by
+# the number of resolutions (the last row serves any more): in the lowest
+# band, [0] times the distance of the samples' middle from zero plus [1]
+# times half their span; in the others, [2] times half their span. [1] and
+# [2] are the absolute sums of the bands' analysis filters, which an image
+# made of their signs reaches; for the 9/7 wavelet they and [0] are divided
+# by the band's step, 1/norm (2/norm and 4/norm in the bands high-passed
+# along one and both axes) rounded down to 13 bits.
+_COEFFICIENT_LIMIT = 1 << 25
+_PEAKS_53 = (
+    (1.0, 1.0, 0.0), (1.0, 2.25, 4.0), (1.0, 2.641, 6.25),
+    (1.0, 2.848, 7.563), (1.0, 2.878, 7.867), (1.0, 2.913, 7.952),
+    (1.0, 2.93, 8.072), (1.0, 2.935, 8.156), (1.0, 2.939, 8.18),
+    (1.0, 2.95, 8.22))
+_PEAKS_97 = (
+    (1.0, 1.0, 0.0), (1.966, 3.745, 3.623),
+    (4.178, 7.421, 6.981), (8.411, 14.362, 13.935),
+    (16.926, 28.73, 27.464), (33.852, 57.222, 54.869),
+    (67.703, 114.289, 109.88), (136.534, 230.472, 221.522),
+    (273.067, 460.931, 450.625), (546.134, 921.854, 933.419),
+)
+
+def _coefficients_fit(numres, lo, hi, shift, bint reversible, bint mct):
+    """Whether no image of samples from lo to hi, moved down by `shift`,
+    can overflow OpenJPEG's coefficients at this many resolutions."""
+    mean, low, high = (_PEAKS_53 if reversible else _PEAKS_97)[
+        min(numres, 10) - 1]
+    middle = abs((hi + lo) / 2 - shift)
+    half = (hi - lo) / 2
+    if reversible and mct:
+        half *= 2           # the RCT's B - G and R - G span twice the range
+    peak = max(mean * middle + low * half, high * half)
+    # Room for the rounding of the lifting steps, and of single precision.
+    return peak + 64 + (0 if reversible else peak / 1000) < _COEFFICIENT_LIMIT
+
+
+cdef bint _chroma_overflows(
+    const OPJ_INT32* a, const OPJ_INT32* g, Py_ssize_t w, Py_ssize_t h,
+    int levels, int prec
+) noexcept nogil:
+    """Whether the color difference a - g can overflow a band's magnitude
+    bits in OpenJPEG's reversible path.
+
+    OpenJPEG gives the lowest band prec + 1 magnitude bits, and those
+    high-passed along one axis prec + 2, also for the color differences,
+    which span twice the range of the samples. A code-block that needs more
+    is written with a negative count of empty bit planes, and every sample
+    of the image under it comes back wrong. This follows the lowest band
+    down the levels; from its largest magnitude m, the next level gives
+    2.25 m and 3 m at most.
+    """
+    cdef:
+        Py_ssize_t i, j, n = w * h, sw = w, half
+        OPJ_INT32 lo = 0, hi = 0, v, before, after
+        OPJ_INT32* buf
+        OPJ_INT32* row
+        OPJ_INT32* up
+        OPJ_INT32* down
+        long long m, limit = (<long long> 4 << prec) - 64
+        bint overflows = False
+    for i in range(n):
+        v = a[i] - g[i]
+        lo = min(lo, v)
+        hi = max(hi, v)
+    m = max(<long long> hi, -<long long> lo)
+    # 2.95: the most the lowest band gains over all levels.
+    if levels == 0 or 295 * m + 800 < (<long long> 200 << prec):
+        return False
+    buf = <OPJ_INT32*> malloc(n * sizeof(OPJ_INT32))
+    if buf == NULL:
+        return True         # the wider bands are never wrong
+    for i in range(n):
+        buf[i] = a[i] - g[i]
+    while levels > 0 and not overflows:
+        levels -= 1
+        # Along each row: x[2j+1] - (x[2j] + x[2j+2] >> 1), then
+        # x[2j] + (d[j-1] + d[j] + 2 >> 2), mirrored at the ends.
+        if w > 1:
+            half = (w + 1) // 2
+            for i in range(h):
+                row = buf + i * sw
+                before = row[1] - ((row[0] + row[2 if w > 2 else 0]) >> 1)
+                for j in range(half):
+                    after = before
+                    if 2 * j + 1 < w:
+                        after = row[2 * j + 1] - ((row[2 * j] + row[
+                            2 * j + 2 if 2 * j + 2 < w else 2 * j]) >> 1)
+                    row[j] = row[2 * j] + ((before + after + 2) >> 2)
+                    before = after
+            w = half
+        if h > 1:
+            half = (h + 1) // 2
+            for i in range(1, h, 2):
+                row = buf + i * sw
+                up = row - sw
+                down = row + sw if i + 1 < h else up
+                for j in range(w):
+                    row[j] -= (up[j] + down[j]) >> 1
+            for i in range(half):
+                row = buf + 2 * i * sw
+                up = row - sw if i else row + sw
+                down = row + sw if 2 * i + 1 < h else up
+                for j in range(w):
+                    buf[i * sw + j] = row[j] + ((up[j] + down[j] + 2) >> 2)
+            h = half
+        m = 0
+        for i in range(h):
+            row = buf + i * sw
+            for j in range(w):
+                m = max(m, <long long> abs(row[j]))
+        overflows = 3 * m >= limit
+    free(buf)
+    return overflows
+
+
+cdef int _write_precision(uint8_t* data, size_t size, bint boxed,
+                          OPJ_UINT32 numcomps, int prec, bint sgnd) except -1:
+    """Declare the samples' own precision and sign, in the JP2 header box
+    and SIZ, in a stream written with a signed bit more."""
+    cdef uint8_t declared = <uint8_t> (0x80 | prec)
+    cdef uint8_t actual = <uint8_t> ((0x80 if sgnd else 0) | (prec - 1))
+    cdef Py_ssize_t at
+    cdef OPJ_UINT32 c
+    head = PyBytes_FromStringAndSize(<char*> data, min(size, <size_t> 4096))
+    where = []
+    if boxed:
+        # The box type, then height, width, and component count.
+        where.append(head.find(b'ihdr') + 14)
+        at = head.find(b'jp2c\xff\x4f\xff\x51') + 4
+    else:
+        at = 0
+    # SOC, SIZ up to Csiz, then Ssiz, XRsiz, and YRsiz for each component.
+    for c in range(numcomps):
+        where.append(at + 42 + 3 * <Py_ssize_t> c)
+    if (head[at:at + 4] != b'\xff\x4f\xff\x51'
+            or where[len(where) - 1] >= <Py_ssize_t> size):
+        raise Jpeg2kError('jpeg2k encode: no SIZ marker where it belongs')
+    for at in where:
+        if data[at] != declared:
+            raise Jpeg2kError('jpeg2k encode: unexpected precision in the '
+                              'header')
+        data[at] = actual
+    return 0
+
+
 _EXTRASAMPLES = {
     'UNSPECIFIED': 0,
     'ASSOCALPHA': 2, 'ASSOCIATED': 2, 'PREMULTIPLIED': 2,
@@ -1052,14 +1215,23 @@ def encode(data, level=None, *, lossless=None, codec=None,
         ``(H, W)``, ``(H, W, C)``, or with ``planar=True`` ``(C, H, W)``;
         uint8, int8, uint16, int16, uint32 or int32. Signed arrays are
         written as signed components (Ssiz bit 7). 32-bit samples must
-        fit in 26 bits (``bitspersample``), and a lossless encode keeps
-        them exactly only within 24 bits, OpenJPEG's limit; imagecodecs
-        writes samples outside either range without an error and they
-        come back wrong, while here they raise.
+        fit in 26 bits (``bitspersample``), and in 24 for a lossless
+        encode. OpenJPEG's wavelet can overflow within 24 bits too, for
+        images whose neighboring samples jump across most of that range,
+        so a lossless encode of samples spanning more than about 23 bits
+        is decoded and compared, and raises when it did not survive;
+        ``resolutions=2`` with ``mct=False`` holds every 24-bit image.
+        imagecodecs writes all of these without an error and they come
+        back wrong.
     level : float, optional
         Target quality as a PSNR in dB, from 1 to 1000, on a single
         quality layer (OpenJPEG's fixed-quality mode). ``None``, values
         below 1 and values above 1000 mean lossless, as in imagecodecs.
+        The peak of the PSNR is the top of the declared range
+        (``bitspersample``), not of the image. OpenJPEG estimates the
+        error and does not measure it: with ``reversible=True`` a smooth
+        image can end some 7 dB short, and one that is flat, or fills
+        little of the declared range, at 18 dB whatever the target.
     lossless : bool, optional
         ``None`` (default) follows ``level``, ``ratio`` and
         ``reversible``: lossless unless one of them asks for loss.
@@ -1090,11 +1262,18 @@ def encode(data, level=None, *, lossless=None, codec=None,
         for (u)int8 data, 9 to 16 for (u)int16 data and 17 to 26 for
         (u)int32 data, the bands in which imagecodecs uses it. Other
         values raise ValueError (where imagecodecs ignores them), as
-        does a sample that does not fit. (u)int32 data defaults to 26
-        bits, OpenJPEG's limit.
+        does a sample that does not fit. Lossless int32 data defaults to
+        26 bits, OpenJPEG's limit, and lossless uint32 to 24: at 26
+        OpenJPEG alters smooth unsigned images, and imagecodecs' files
+        have that error. A lossy encode of 32-bit data defaults to the
+        fewest bits from 17 up that hold the samples.
     resolutions : int, optional
         Upper bound on the resolution count (default 6). The count is
-        also capped by the image size, so small images encode.
+        also capped by the image size, so small images encode, and in a
+        lossy encode by the range of the samples: OpenJPEG's 32-bit
+        coefficients hold 20 bits at 6 resolutions, 24 at 2, and 25 at
+        1, and overflow without an error past that. A sample more than
+        about 2**25 from the middle of the range raises ValueError.
     reversible : bool, optional
         5/3 (reversible) or 9/7 (irreversible) wavelet. ``None`` picks
         5/3 for lossless and 9/7 for lossy.
@@ -1127,6 +1306,7 @@ def encode(data, level=None, *, lossless=None, codec=None,
         int _opj_n
         int color_space
         int numres
+        OPJ_INT32 middle
         float quality = 0.0
         bint is_planar
         msg_log mlog
@@ -1139,9 +1319,13 @@ def encode(data, level=None, *, lossless=None, codec=None,
     arr = np.ascontiguousarray(data)
     if arr.dtype.kind not in 'ui' or arr.dtype.itemsize not in (1, 2, 4):
         raise Jpeg2kError(f'unsupported dtype {arr.dtype}')
+    if not arr.dtype.isnative:
+        arr = arr.astype(arr.dtype.newbyteorder('='))
     sgnd = 1 if arr.dtype.kind == 'i' else 0
     prec = 8 * arr.dtype.itemsize
-    if prec == 32 and bitspersample is None:
+    cdef bint default_precision = prec == 32 and bitspersample is None
+    cdef bint check = False
+    if default_precision:
         bitspersample = 26     # OpenJPEG's limit; checked below
 
     if arr.ndim == 2:
@@ -1238,6 +1422,9 @@ def encode(data, level=None, *, lossless=None, codec=None,
                 f'between 1 and 1000 dB')
         if not lossy_level and ratio is None:
             ratio = 10.0
+    numres = _numresolution(height, width, resolutions)
+    cdef bint transform = (numcomps == 3 and color_space == OPJ_CLRSPC_SRGB
+                           and bool(mct))
     if lossless and arr.dtype.itemsize == 4 and arr.size:
         # OpenJPEG's reversible path round-trips at most 24 significant
         # bits whatever the declared precision: measured on uniform data,
@@ -1245,13 +1432,45 @@ def encode(data, level=None, *, lossless=None, codec=None,
         # in imagecodecs too, which writes them without an error.
         lo24 = -(1 << 23) if sgnd else 0
         hi24 = (1 << 23) - 1 if sgnd else (1 << 24) - 1
-        if int(arr.min()) < lo24 or int(arr.max()) > hi24:
+        lo = int(arr.min())
+        hi = int(arr.max())
+        if lo < lo24 or hi > hi24:
             raise ValueError(
                 f'lossless JPEG 2000 keeps 32-bit samples only within '
                 f'[{lo24}, {hi24}]: OpenJPEG does not reconstruct larger '
                 f'values exactly. Pass a level= or ratio= for a lossy '
                 f'encode, or scale the data to 24 bits')
-
+        # OpenJPEG shifts coefficients left by 6 bits in an int32, so one
+        # of 2**25 or more is lost. Unsigned samples first move down by
+        # half the declared range: at 26 bits a sample near 0 is already
+        # at that limit, hence 24.
+        if default_precision and not sgnd:
+            prec = 24
+        # Where a coefficient can reach the limit it depends on the image
+        # whether one does, so the result is checked before it is returned
+        # or written.
+        check = not _coefficients_fit(
+            numres, lo, hi, 0 if sgnd else 1 << (prec - 1), True, transform)
+    elif not lossless and (arr.dtype.itemsize == 4
+                           or arr.dtype.itemsize == 2 and numres > 8):
+        # A lossy result cannot be checked, so the image is given only as
+        # many resolutions as are safe for any image of its range.
+        lo = int(arr.min())
+        hi = int(arr.max())
+        if default_precision:
+            bits = (max(hi, -1 - lo, 0).bit_length() + 1 if sgnd
+                    else hi.bit_length())
+            prec = max(17, bits)
+        shift = 0 if sgnd else 1 << (prec - 1)
+        while numres and not _coefficients_fit(
+                numres, lo, hi, shift, bool(reversible), transform):
+            numres -= 1
+        if not numres:
+            raise ValueError(
+                f'lossy JPEG 2000: OpenJPEG holds samples up to about 2**25 '
+                f'from the middle of the range, and [{lo}, {hi}] with '
+                f'{prec} bits goes past it. Pass a smaller bitspersample= if '
+                f'the samples fit, scale the data, or use HTJ2K')
     n_pixels = <size_t> width * height
     cmptparms = <opj_image_cmptparm*> malloc(
         numcomps * sizeof(opj_image_cmptparm))
@@ -1314,6 +1533,33 @@ def encode(data, level=None, *, lossless=None, codec=None,
                 for i in range(n_pixels):
                     comp_data[i] = <OPJ_INT32> in_i32[base + i * step]
 
+    # Lossless with a bit more in every band, where OpenJPEG's own count can
+    # be too small: in the color differences, and at 1 to 3 bits, where the
+    # rounding of the wavelet is as large as the samples (and OpenJPEG's
+    # output buffer, sized by the precision, too small for noise). The
+    # samples go in as signed ones of one bit more, after the level shift,
+    # and the headers get the true precision at the end. The bands' own bits
+    # are in QCD, so any decoder reads the result.
+    cdef bint headroom = lossless and prec <= 3
+    if lossless and transform and not headroom:
+        with nogil:
+            headroom = (
+                _chroma_overflows(image.comps[0].data, image.comps[1].data,
+                                  width, height, numres - 1, prec)
+                or _chroma_overflows(image.comps[2].data, image.comps[1].data,
+                                     width, height, numres - 1, prec))
+    if headroom:
+        middle = 0 if sgnd else 1 << (prec - 1)
+        with nogil:
+            for c in range(numcomps):
+                comp_data = image.comps[c].data
+                for i in range(n_pixels):
+                    comp_data[i] -= middle
+                image.comps[c].prec = prec + 1
+                image.comps[c].sgnd = 1
+    # A stream to check or finish is written out only once that is done.
+    sink = None if check or headroom else destination
+
     opj_codec = opj_create_compress(<CODEC_FORMAT> cf)
     if opj_codec == NULL:
         opj_image_destroy(image)
@@ -1327,12 +1573,11 @@ def encode(data, level=None, *, lossless=None, codec=None,
     # imagecodecs' resolution count, which keeps OpenJPEG's rule that a
     # tile side be at least 2**(numresolution - 1) and makes the
     # codestream byte-identical to imagecodecs' at every size.
-    numres = _numresolution(height, width, resolutions)
     cparams.numresolution = <OPJ_UINT32> numres
     # Component transform (RCT reversible / ICT irreversible) for sRGB,
     # as imagecodecs does; libopenjpeg picks which from `irreversible`.
     if numcomps == 3 and color_space == OPJ_CLRSPC_SRGB:
-        cparams.tcp_mct = <char> (1 if mct else 0)
+        cparams.tcp_mct = <char> (1 if transform else 0)
     if lossless:
         cparams.irreversible = 0
         cparams.cp_disto_alloc = 1
@@ -1363,7 +1608,7 @@ def encode(data, level=None, *, lossless=None, codec=None,
     if not opj_setup_encoder(opj_codec, &cparams, image):
         opj_destroy_codec(opj_codec)
         opj_image_destroy(image)
-        _msg_flush(&mlog)
+        _msg_flush(&mlog, vlevel)
         raise Jpeg2kError('opj_setup_encoder failed')
 
     # Enable multithreaded T1 encoding when libopenjp2 supports it.
@@ -1380,13 +1625,13 @@ def encode(data, level=None, *, lossless=None, codec=None,
     wrbuf.cap = 0
     wrbuf.size = 0
     wrbuf.offset = 0
-    wrbuf.destination = NULL if destination is None else <void*>destination
+    wrbuf.destination = NULL if sink is None else <void*>sink
 
     stream = opj_stream_default_create(0)  # is_input=0
     if stream == NULL:
         opj_destroy_codec(opj_codec)
         opj_image_destroy(image)
-        _msg_flush(&mlog)
+        _msg_flush(&mlog, vlevel)
         raise Jpeg2kError('opj_stream_default_create failed')
     opj_stream_set_user_data(stream, &wrbuf, NULL)
     opj_stream_set_write_function(stream, _write_cb)
@@ -1397,20 +1642,40 @@ def encode(data, level=None, *, lossless=None, codec=None,
         if not opj_start_compress(opj_codec, image, stream):
             raise Jpeg2kError('opj_start_compress failed')
         if not opj_encode(opj_codec, stream):
-            raise Jpeg2kError('opj_encode failed')
+            raise Jpeg2kError('opj_encode failed' + _msg_reason(&mlog))
         if not opj_end_compress(opj_codec, stream):
             raise Jpeg2kError('opj_end_compress failed')
-        if destination is not None:
-            destination.finish(wrbuf.size)
+        if sink is not None:
+            sink.finish(wrbuf.size)
             return None
+        if headroom:
+            _write_precision(wrbuf.data, wrbuf.size, cf == OPJ_CODEC_JP2,
+                             numcomps, prec, sgnd)
         out = PyBytes_FromStringAndSize(<char*> wrbuf.data,
                                         <Py_ssize_t> wrbuf.size)
+        if check:
+            back = decode(out, planar=is_planar and arr.ndim == 3,
+                          numthreads=numthreads)
+            if (back.size != arr.size
+                    or not np.array_equal(back.reshape((<object> arr).shape),
+                                          arr)):
+                raise ValueError(
+                    'lossless JPEG 2000: OpenJPEG does not reconstruct this '
+                    'image exactly, because neighboring samples differ by '
+                    'most of 24 bits and its transform overflows. Pass '
+                    'resolutions=2 (with mct=False for a color image), which '
+                    'holds any 24-bit image, use HTJ2K, which keeps 32 bits, '
+                    'or pass a level= or ratio= for a lossy encode')
+        if destination is not None:
+            destination.write_at(0, out)
+            destination.finish(len(out))
+            return None
         return out
     finally:
         opj_stream_destroy(stream)
         opj_destroy_codec(opj_codec)
         opj_image_destroy(image)
-        _msg_flush(&mlog)
+        _msg_flush(&mlog, vlevel)
         if wrbuf.data != NULL:
             free(wrbuf.data)
         if destination is not None and destination.error is not None:

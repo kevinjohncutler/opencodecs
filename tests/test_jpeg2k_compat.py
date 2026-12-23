@@ -323,8 +323,10 @@ def test_bitspersample_in_band_matches_imagecodecs(dtype, bands):
                                                 endpoint=True).astype(dtype)
         ours = oj.encode(a, bitspersample=bps, codecformat="j2k",
                          numthreads=1)
-        assert ours == imagecodecs.jpeg2k_encode(
-            a, bitspersample=bps, codecformat="j2k", numthreads=1)
+        if bps > 3:         # below, ours has an extra bit in every band
+            assert ours == imagecodecs.jpeg2k_encode(
+                a, bitspersample=bps, codecformat="j2k", numthreads=1)
+        np.testing.assert_array_equal(imagecodecs.jpeg2k_decode(ours), a)
         assert oj.decode_info(ours)["precision"] == bps
         got = oj.decode(ours)
         assert got.dtype == a.dtype
@@ -561,10 +563,253 @@ def test_jpeg2k_32bit_matches_imagecodecs(dtype, top, kw):
     lo = -top if np.dtype(dtype).kind == "i" else 0
     a = rng.integers(lo, top, (37, 53)).astype(dtype)
     ours = get_codec("jpeg2k").encode(a, **kw)
+    if dtype == np.uint32:
+        # imagecodecs' own default, 26 bits, alters smooth unsigned images.
+        kw = {"bitspersample": 24, **kw}
     assert ours == bytes(imagecodecs.jpeg2k_encode(a, **kw))
     got = get_codec("jpeg2k").decode(ours)
     assert got.dtype == a.dtype
     np.testing.assert_array_equal(got, a)
+
+
+@pytest.mark.parametrize("bits", [16, 20, 22, 24])
+def test_jpeg2k_lossless_uint32_keeps_smooth_images(bits):
+    """At OpenJPEG's 26 bits a sample near 0 came back as another value:
+    unsigned samples move down by 2**25, which overflows its transform."""
+    top = (1 << bits) - 1
+    y, x = np.indices((256, 256))
+    codec = get_codec("jpeg2k")
+    for a in ((x + y) * top // 510, np.zeros_like(x), x % 48 * (top // 300)):
+        a = a.astype(np.uint32)
+        np.testing.assert_array_equal(codec.decode(codec.encode(a)), a)
+
+
+@pytest.mark.parametrize("dtype", [np.uint32, np.int32])
+@pytest.mark.parametrize("shape", [(256, 256), (64, 64, 3), (1, 300)])
+def test_jpeg2k_lossless_32bit_is_exact_or_raises(dtype, shape, tmp_path):
+    """Blocks alternating between the ends of the 24-bit range overflow
+    OpenJPEG's transform at 24 bits as well, and came back wrong by up to
+    the full range. The encoder now says so, and writes no file."""
+    codec = get_codec("jpeg2k")
+    y, x = np.indices(shape[:2])
+    refused = 0
+    for bits in (22, 24):
+        low = -(1 << (bits - 1)) if dtype == np.int32 else 0
+        for size in (1, 2, 4, 8):
+            a = ((x // size + y // size) % 2 * ((1 << bits) - 1) + low)
+            a = a.astype(dtype)
+            if len(shape) == 3:
+                a = np.stack([a, a[::-1], a[:, ::-1]], axis=-1)
+            path = tmp_path / f"{bits}-{size}.jp2"
+            try:
+                data = codec.encode(a)
+            except ValueError as error:
+                assert "HTJ2K" in str(error) and bits == 24
+                refused += 1
+                with pytest.raises(ValueError, match="HTJ2K"):
+                    codec.encode(a, dest=path)
+                assert not path.exists() or path.stat().st_size == 0
+                continue
+            np.testing.assert_array_equal(codec.decode(data), a)
+            codec.encode(a, dest=path)
+            assert path.read_bytes() == data
+    if shape == (256, 256):
+        assert refused
+
+
+
+
+@pytest.mark.parametrize("shape", [(1, 1), (5, 7), (256, 300), (64, 80, 3)])
+@pytest.mark.parametrize("top", [1, 400, (1 << 23) - 1])
+def test_jpeg2k_uint32_keeps_dark_samples(shape, top):
+    """Masks and label images: written with 26-bit components, the zeros
+    came back as 1 or 2**26."""
+    a = np.zeros(shape, np.uint32)
+    np.testing.assert_array_equal(
+        get_codec("jpeg2k").decode(get_codec("jpeg2k").encode(a)), a)
+    a[shape[0] // 4:shape[0] // 2 + 1, shape[1] // 3:] = top
+    np.testing.assert_array_equal(
+        get_codec("jpeg2k").decode(get_codec("jpeg2k").encode(a)), a)
+
+
+@pytest.mark.parametrize("codec, dtype", [
+    ("jpeg2k", ">u2"), ("jpeg2k", ">i2"), ("jpeg2k", ">u4"), ("jpeg2k", ">i4"),
+    ("htj2k", ">u2"), ("htj2k", ">i2"), ("htj2k", ">u4"), ("htj2k", ">i4"),
+    ("htj2k", ">f4"),
+])
+def test_big_endian_input_keeps_its_values(codec, dtype):
+    """The bytes used to be read as native ones, so 1 was stored as 256."""
+    if not oc.has_codec(codec):
+        pytest.skip(f"{codec} is not in this build")
+    a = np.random.default_rng(3).integers(0, 1000, (40, 53)).astype(dtype)
+    native = a.astype(a.dtype.newbyteorder("="))
+    encoded = get_codec(codec).encode(a)
+    assert encoded == get_codec(codec).encode(native)
+    np.testing.assert_array_equal(get_codec(codec).decode(encoded), a)
+
+
+_IMAGE_ENCODERS = (
+    "aec", "avif", "b2nd", "dicomrle", "heif", "jpeg", "jpegls", "jxl", "lerc",
+    "mrc", "nifti", "numpy", "pcodec", "png", "rcomp", "sperr", "sz3", "tiff",
+    "zfp")
+
+
+@pytest.mark.parametrize("codec", _IMAGE_ENCODERS)
+def test_other_encoders_convert_or_refuse_big_endian_input(codec):
+    """No encoder of arrays may take a big-endian array's bytes for native
+    ones: it stores the values or raises."""
+    if not oc.has_codec(codec):
+        pytest.skip(f"{codec} is not in this build")
+    codec = get_codec(codec)
+    base = np.random.default_rng(3).integers(0, 1000, (40, 53))
+    accepted = 0
+    for kind in ("u2", "i2", "u4", "i4", "u8", "i8", "f2", "f4", "f8"):
+        native = base.astype(kind)
+        try:
+            expected = codec.encode(native)
+        except Exception:
+            continue        # not a type this codec takes
+        accepted += 1
+        try:
+            data = codec.encode(native.astype(">" + kind))
+        except (TypeError, ValueError, RuntimeError):
+            continue        # refused, which is not a wrong file
+        if bytes(data) != bytes(expected):
+            np.testing.assert_array_equal(codec.decode(data),
+                                          codec.decode(expected))
+    if not accepted:
+        pytest.skip("takes none of these types in this build")
+
+
+def _worst_24bit(shape):
+    """Signs of the 5/3 wavelet's diagonal filter over the 24-bit range."""
+    y, x = np.indices(shape)
+    return np.where((x % 2 == 1) == (y % 2 == 1), (1 << 24) - 1, 0).astype("u4")
+
+
+def test_jpeg2k_24bit_noise_is_exact_at_two_resolutions():
+    """What the error for a 24-bit image that overflows recommends."""
+    codec = get_codec("jpeg2k")
+    rng = np.random.default_rng(0)
+    refused = 0
+    for trial in range(12):
+        a = rng.integers(0, 2, (256, 256)).astype(np.uint32) * ((1 << 24) - 1)
+        if trial % 3 == 0:
+            a = _worst_24bit(a.shape) ^ (0xFFFFFF * (trial % 2))
+        elif trial % 3 == 1:
+            a = a.repeat(4, 0).repeat(4, 1)[:256, :256]
+        a = a.astype(np.uint32)
+        try:
+            np.testing.assert_array_equal(codec.decode(codec.encode(a)), a)
+        except ValueError as error:
+            assert "resolutions=2" in str(error)
+            refused += 1
+        for image, options in ((a, {}), ((a.astype("i8") - (1 << 23)).astype("i4"), {}),
+                               (np.stack([a, a[::-1], a[:, ::-1]], -1), {"mct": False})):
+            data = codec.encode(image, resolutions=2, **options)
+            np.testing.assert_array_equal(codec.decode(data), image)
+    assert refused
+
+
+@pytest.mark.parametrize("dtype", ["u4", "i4"])
+@pytest.mark.parametrize("bits", [10, 17, 20, 22, 24, 25])
+def test_jpeg2k_lossy_32bit(dtype, bits):
+    """At the 26 bits that used to be declared OpenJPEG's coefficients
+    overflowed: labels up to 2800 came back 33 million off."""
+    codec = get_codec("jpeg2k")
+    low = -(1 << (bits - 1)) if dtype == "i4" else 0
+    top = (1 << bits) - 1
+    y, x = np.indices((256, 256))
+    peak = (1 << max(bits, 17)) - 1     # the declared range
+    smooth = (x + y) * top // 510
+    checker = (x // 2 + y // 2) % 2 * top
+    images = {"smooth": smooth, "checker": checker,
+              "noise": np.random.default_rng(0).integers(0, top, x.shape),
+              "zero": np.zeros_like(x), "top": np.full_like(x, top)}
+    for name, a in images.items():
+        a = (a + low).astype(dtype)
+        for options in ({}, {"reversible": True}):
+            before = 0
+            for level in (30, 50, 80):
+                got = codec.decode(codec.encode(a, level=level, **options))
+                assert got.dtype == a.dtype and got.shape == a.shape
+                error = ((got.astype(float) - a.astype(float)) ** 2).mean()
+                psnr = 10 * np.log10(peak ** 2 / error) if error else np.inf
+                if name in ("zero", "top") or options and bits < 17:
+                    # OpenJPEG's rate control misjudges images that are flat
+                    # or, with the 5/3 wavelet, nearly so within the 17
+                    # declared bits: 18 dB is its worst, in imagecodecs too.
+                    assert psnr > 17
+                else:
+                    assert psnr > level - 8 and psnr >= before
+                    before = psnr
+
+
+def test_jpeg2k_lossy_refuses_samples_past_25_bits():
+    codec = get_codec("jpeg2k")
+    a = np.array([[0, (1 << 26) - 1]] * 2, np.uint32)
+    with pytest.raises(ValueError, match="from the middle of the range"):
+        codec.encode(a, level=50)
+    with pytest.raises(ValueError, match="from the middle of the range"):
+        codec.encode(np.zeros((8, 8), np.uint32), level=50, bitspersample=26)
+
+
+@pytest.mark.parametrize("dtype", ["u1", "u2"])
+@pytest.mark.parametrize("container", ["jp2", "j2k"])
+@pytest.mark.parametrize("image, resolutions", [
+    ("square", None), ("square", 2), ("pattern", None), ("pattern", 2)])
+def test_jpeg2k_strong_colors_are_lossless(dtype, container, image,
+                                           resolutions, tmp_path):
+    """Color differences span twice the range of the samples, and OpenJPEG
+    has no bit for that in its lowest band. The magenta square on green with
+    the default options, and the pattern with two resolutions, came back
+    wrong nearly everywhere, in imagecodecs too, without an error."""
+    codec = get_codec("jpeg2k")
+    if image == "square":
+        y, x = np.indices((256, 256))
+        magenta = (abs(x - 128) < 24) & (abs(y - 128) < 24)
+    else:
+        y, x = np.indices((64, 96))
+        magenta = (x % 4 == 2) == (y % 4 == 2)
+    top = np.iinfo(dtype).max
+    a = np.where(magenta[..., None], [top, 0, top], [0, top, 0]).astype(dtype)
+    options = dict(codec=container, resolutions=resolutions)
+    data = codec.encode(a, **options)
+    info = oj.decode_info(data)
+    assert info["precision"] == np.dtype(dtype).itemsize * 8 and not info["signed"]
+    for got in (codec.decode(data), imagecodecs.jpeg2k_decode(data)):
+        assert got.dtype == a.dtype
+        np.testing.assert_array_equal(got, a)
+    path = tmp_path / "a.jp2"
+    codec.encode(a, dest=path, **options)
+    assert path.read_bytes() == data
+
+
+def test_jpeg2k_ordinary_color_keeps_imagecodecs_bytes():
+    """Neither full-range noise, nor a solid color, nor smooth color gets the
+    extra bit; blocks of opposite colors may, and decode the same."""
+    codec = get_codec("jpeg2k")
+    noise = np.random.default_rng(0).integers(0, 256, (90, 130, 3), np.uint8)
+    y, x = np.indices((90, 130))
+    solid = np.broadcast_to(np.uint8([255, 0, 255]), noise.shape)
+    smooth = np.stack([x + 100, y + 60, (x + y) // 2 + 90], -1).astype(np.uint8)
+    for a in (noise, solid, smooth):
+        assert codec.encode(a) == imagecodecs.jpeg2k_encode(a)
+    blocks = np.stack([x // 13 % 2, y // 9 % 2, (x // 13 + 1) % 2], -1) * 255
+    blocks = blocks.astype(np.uint8)
+    np.testing.assert_array_equal(
+        imagecodecs.jpeg2k_decode(codec.encode(blocks)), blocks)
+
+
+@pytest.mark.parametrize("bits", [1, 2])
+def test_jpeg2k_noise_of_one_or_two_bits(bits):
+    """opj_encode failed: the output buffer goes by the declared bits."""
+    codec = get_codec("jpeg2k")
+    a = np.random.default_rng(0).integers(0, 1 << bits, (300, 280, 2), np.uint8)
+    data = codec.encode(a, bitspersample=bits)
+    assert oj.decode_info(data)["precision"] == bits
+    np.testing.assert_array_equal(codec.decode(data), a)
+    np.testing.assert_array_equal(imagecodecs.jpeg2k_decode(data), a)
 
 
 def test_jpeg2k_32bit_refuses_what_does_not_fit():
