@@ -1044,6 +1044,27 @@ int oc_jt_failed(oc_jt *ctx)
     return failed;
 }
 
+/* A component that no scan holds never has its rows written, so
+ * oc_hook_src_access never recorded them. libjpeg decodes it from the
+ * zeros its arrays start with: record those rows. */
+static void oc_unscanned_rows(oc_jt *ctx)
+{
+    int c;
+    long r, k;
+    for (c = 0; c < ctx->nsrc; c++) {
+        long v = ctx->vs[c];
+        for (r = 0; r + v <= ctx->src_h[c]; r += v) {
+            JBLOCKARRAY rows;
+            if (ctx->src_rows[c][r] != NULL)
+                continue;
+            rows = ctx->src_access((j_common_ptr)&ctx->ref, ctx->src_arr[c],
+                                   (JDIMENSION)r, (JDIMENSION)v, FALSE);
+            for (k = 0; k < v; k++)
+                ctx->src_rows[c][r + k] = rows[k];
+        }
+    }
+}
+
 int oc_jt_decode(oc_jt *ctx, char *msg)
 {
     msg[0] = '\0';
@@ -1055,6 +1076,8 @@ int oc_jt_decode(oc_jt *ctx, char *msg)
         }
     } else {
         jpeg_read_coefficients(&ctx->ref);
+        if (!ctx->single_scan)
+            oc_unscanned_rows(ctx);
     }
     oc_sync_lock(ctx->sync);
     ctx->dec_imcu = OC_DONE;

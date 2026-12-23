@@ -119,3 +119,23 @@ def test_transcode_refuses_a_frame_size_that_reads_two_ways():
                 refuses(ValueError, transcode, j, numthreads=numthreads,
                         match="frame header", **kw)
     """)
+
+
+def test_transcode_keeps_a_component_that_no_scan_holds():
+    # A three-component frame with one scan, of the first component only.
+    _jpeg_child("""
+        segs, rest = split(jpeg(48, 40, 1))
+        s = sof(segs)
+        s[2:] = struct.pack(">HBHHB", 17, 8, 48, 40, 3) + bytes(
+            [1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0])
+        j = join(segs, rest)
+        want = _jpeg.decode(j)
+        assert want.shape == (48, 40, 3)
+        for numthreads in (1, 4):
+            for progressive in (False, True):
+                kw = dict(numthreads=numthreads, progressive=progressive)
+                got = _jpeg.decode(transcode(j, **kw))
+                assert np.array_equal(got, want), kw
+                got = _jpeg.decode(transcode(j, crop=(8, 16, 24, 24), **kw))
+                assert np.array_equal(got, want[8:32, 16:40]), kw
+    """)
