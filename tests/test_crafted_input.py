@@ -585,3 +585,19 @@ def test_tiff_tile_size_whose_product_wraps():
                                   t273=None, t279=None, t278=None, t322=long(wide), t323=long(rows),
                                   t324=long(200), t325=long(64)), tail=bytes(300)))
     """)
+
+
+def test_sperr_stream_with_bit_planes_and_no_bits():
+    # SPERR read the first bit from an empty buffer, and crashed now and then.
+    _need("_sperr")
+    _claims_child("""
+        y, x = np.mgrid[:64, :64]
+        whole = oc.get_codec("sperr").encode((np.sin(x / 9) * y).astype(np.float32))
+        assert oc.read(whole, format="sperr").shape == (64, 64)
+        header = 10 + 17 + 9
+        empty = whole[:header - 8] + bytes(8)       # no bits declared
+        for _ in range(200):
+            for data in (empty, whole[:header], empty + whole[header:]):
+                refuses(RuntimeError, oc.read, data, format="sperr")
+        assert oc.read(whole[:header + 64], format="sperr").shape == (64, 64)
+    """)

@@ -1,6 +1,8 @@
 # opencodecs/codecs/_sperr.pyx
 # distutils: language = c++
-# cython: boundscheck = False
+# On, unlike the default in setup.py: without it Cython does not check the
+# index of a bytes object or a list either, and headers are parsed here.
+# cython: boundscheck = True
 # cython: wraparound = False
 # cython: cdivision = True
 # cython: nonecheck = False
@@ -446,7 +448,9 @@ def _check_speck(data, Py_ssize_t start, Py_ssize_t end, nvals,
     with ``whole=False`` (one chunk of several) an upper bound on it.
 
     A stream cut short inside its coded bits passes: SPERR reads such
-    a prefix by design (progressive decoding)."""
+    a prefix by design (progressive decoding). One with no coded byte at
+    all does not, unless it has no bit planes either: SPERR takes its
+    first bit from the empty buffer."""
     n = end - start
     if n < _CONDI_LEN:
         raise SperrError("sperr: coded data too short for its header")
@@ -477,11 +481,16 @@ def _check_speck(data, Py_ssize_t start, Py_ssize_t end, nvals,
     if not q > 0.0:
         raise SperrError(f"sperr: invalid quantization step {q!r}")
     speck_len = _check_coded_bits(head, _CONDI_LEN, nvals, "SPECK stream")
+    if head[_CONDI_LEN] and min(n - _CONDI_LEN, speck_len) <= _SPECK_HEADER_LEN:
+        raise SperrError("sperr: the SPECK stream has no coded bits")
     rest = n - _CONDI_LEN - speck_len
     if rest >= _SPECK_HEADER_LEN:
         o = start + _CONDI_LEN + speck_len
         ohead = bytes(data[o:o + _SPECK_HEADER_LEN])
-        if _check_coded_bits(ohead, 0, nvals, "outlier stream") < rest:
+        outlier_len = _check_coded_bits(ohead, 0, nvals, "outlier stream")
+        if ohead[0] and min(rest, outlier_len) <= _SPECK_HEADER_LEN:
+            raise SperrError("sperr: the outlier stream has no coded bits")
+        if outlier_len < rest:
             raise SperrError(
                 "sperr: coded data is longer than the streams it declares")
 

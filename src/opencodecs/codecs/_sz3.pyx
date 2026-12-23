@@ -1,6 +1,8 @@
 # opencodecs/codecs/_sz3.pyx
 # distutils: language = c
-# cython: boundscheck = False
+# On, unlike the default in setup.py: without it Cython does not check the
+# index of a bytes object or a list either, and headers are parsed here.
+# cython: boundscheck = True
 # cython: wraparound = False
 # cython: cdivision = True
 # cython: nonecheck = False
