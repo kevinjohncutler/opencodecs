@@ -169,3 +169,68 @@ def test_merge_refuses_segments_too_short_for_their_fields():
             refuses(ValueError, merge, [guarded(j), guarded(j)], tiles=(2, 1))
             refuses(ValueError, merge, [guarded(j)])
     """)
+
+
+_HCOMP = '''
+from opencodecs.codecs._hcomp import HcompError, decode_raw
+
+def stream(nx, ny, tail, planes=(0, 0, 0), total=0):
+    return (b"\\xdd\\x99" + struct.pack(">iiiq", nx, ny, 1, total)
+            + bytes(planes) + tail)
+'''
+
+
+def test_hcompress_checks_its_dimensions():
+    _need("_hcomp")
+    _child("""
+        # A negative nx passed the size check, then a scratch buffer of no
+        # bytes took a million decoded ones.
+        for nx, ny in ((-3, 2**22), (2**22, -3), (-1, -1), (0, 0), (0, 4),
+                       (4, 0), (-2**31, -1), (2**16, 2**16), (2**31 - 1, 2)):
+            for bpp in (4, 8):
+                refuses(HcompError, decode_raw,
+                        stream(nx, ny, b"\\xff" * 2**20, (8, 8, 8)),
+                        bytes_per_pixel=bpp)
+        for bpp in (4, 8):
+            refuses(HcompError, decode_raw,
+                    stream(8, 8, b"\\xff" * 4096, (255, 0, 0)),
+                    bytes_per_pixel=bpp)
+    """, _PRELUDE + _HCOMP)
+
+
+def test_hcompress_image_one_pixel_wide_or_high():
+    # Two of its four quadrants have no pixels, and expanding their codes
+    # wrote a row of millions of bytes into a buffer of none.
+    _need("_hcomp")
+    _child("""
+        for bpp in (4, 8):
+            for nx, ny in ((1, 2**23), (2**23, 1)):
+                refuses(HcompError, decode_raw,
+                        stream(nx, ny, b"\\xff" * 2**22, (0, 8, 8)),
+                        bytes_per_pixel=bpp)
+            for nx, ny in ((1, 1), (1, 7), (7, 1)):
+                a, got_ny, got_nx = decode_raw(stream(nx, ny, b"\\x00"),
+                                               bytes_per_pixel=bpp)
+                assert (got_nx, got_ny) == (nx, ny) and not a.any()
+    """, _PRELUDE + _HCOMP)
+
+
+@needs_guard_page
+def test_hcompress_stops_at_the_end_of_its_input():
+    _need("_hcomp")
+    _child("""
+        for bpp in (4, 8):
+            # No bit planes: every pixel comes from the total.
+            whole = stream(4, 4, b"\\x00", total=1000)
+            a, ny, nx = decode_raw(guarded(whole), bytes_per_pixel=bpp)
+            assert (ny, nx) == (4, 4) and len(set(a.tolist())) == 1
+            for k in range(len(whole)):
+                refuses(HcompError, decode_raw, guarded(whole[:k]),
+                        bytes_per_pixel=bpp)
+            # Bit planes the input ends before, written directly (0) and
+            # as a quadtree (f).
+            for tail in (b"", b"\\x00", b"\\xff", b"\\x00" * 99, b"\\xf5" * 99):
+                refuses(HcompError, decode_raw,
+                        guarded(stream(512, 512, tail, (16, 16, 16))),
+                        bytes_per_pixel=bpp)
+    """, _PRELUDE + _HCOMP)

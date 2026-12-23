@@ -61,6 +61,16 @@ The following modifications have been made to the original code:
 #endif
 
 static OC_THREAD_LOCAL long nextchar;
+/* opencodecs: cfitsio takes no input length, so a truncated or damaged
+   stream read on past its buffer. Bytes past the end read as zero, and the
+   decode then fails (see decode). */
+static OC_THREAD_LOCAL long inputend;
+
+static int next_byte(unsigned char *infile)
+{
+	const long i = nextchar++;
+	return i < inputend ? infile[i] : 0;
+}
 
 static int decode(unsigned char *infile, int *a, int na, int *nx, int *ny, int *scale);
 static int decode64(unsigned char *infile, LONGLONG *a, int na, int *nx, int *ny, int *scale);
@@ -96,13 +106,14 @@ static void read_bdirect64(unsigned char *infile, LONGLONG a[], int n, int nqx, 
 static int  input_huffman(unsigned char *infile);
 
 /* ---------------------------------------------------------------------- */
-int fits_hdecompress(unsigned char *input, int smooth, int *a, int na, int *ny, int *nx, 
+int fits_hdecompress(unsigned char *input, long inlen, int smooth, int *a, int na, int *ny, int *nx, 
                      int *scale, int *status)
 {
   /* 
      decompress the input byte stream using the H-compress algorithm
   
    input  - input array of compressed bytes
+   inlen  - number of bytes in input (opencodecs)
    a - pre-allocated array to hold the output uncompressed image
    nx - returned X axis size
    ny - returned Y axis size
@@ -119,6 +130,7 @@ int stat;
 	/* decode the input array */
 
         FFLOCK;  /* decode uses the nextchar global variable */
+	inputend = inlen;
 	stat = decode(input, a, na, nx, ny, scale);
         FFUNLOCK;
 
@@ -139,13 +151,14 @@ int stat;
   return(*status);
 }
 /* ---------------------------------------------------------------------- */
-int fits_hdecompress64(unsigned char *input, int smooth, LONGLONG *a, int na, int *ny, int *nx, 
+int fits_hdecompress64(unsigned char *input, long inlen, int smooth, LONGLONG *a, int na, int *ny, int *nx, 
                      int *scale, int *status)
 {
   /* 
      decompress the input byte stream using the H-compress algorithm
   
    input  - input array of compressed bytes
+   inlen  - number of bytes in input (opencodecs)
    a - pre-allocated array to hold the output uncompressed image
    nx - returned X axis size
    ny - returned Y axis size
@@ -162,6 +175,7 @@ int fits_hdecompress64(unsigned char *input, int smooth, LONGLONG *a, int na, in
 	/* decode the input array */
 
         FFLOCK;  /* decode uses the nextchar global variable */
+	inputend = inlen;
 	stat = decode64(input, a, na, nx, ny, scale);
         FFUNLOCK;
 
@@ -1073,6 +1087,11 @@ char tmagic[2];
 	/* initialize the byte read position to the beginning of the array */;
 	nextchar = 0;
 	
+	/* opencodecs: the fixed part, through the bit plane counts */
+	if (inputend < 2 + 3*4 + 8 + 3) {
+		ffpmsg("input too short");
+		return(DATA_DECOMPRESSION_ERR);
+	}
 	/*
 	 * File starts either with special 2-byte magic code or with
 	 * FITS keyword "SIMPLE  ="
@@ -1089,7 +1108,9 @@ char tmagic[2];
 	*ny =readint(infile);				/* y size of image			*/
 	*scale=readint(infile);				/* scale factor for digitization	*/
 	
-        if ((*nx) > INT_MAX/(*ny)) {
+	/* opencodecs: a negative dimension passed both checks below, and a
+	   zero one divided by zero */
+        if (*nx <= 0 || *ny <= 0 || (*nx) > INT_MAX/(*ny)) {
                 ffpmsg("numerical overflow during decompression");
                 return(DATA_DECOMPRESSION_ERR);
         }
@@ -1104,7 +1125,17 @@ char tmagic[2];
 
 	qread(infile, (char *) nbitplanes, sizeof(nbitplanes));
 
+	/* opencodecs: more bit planes than a pixel has bits */
+	if (max(max(nbitplanes[0], nbitplanes[1]), nbitplanes[2]) > 8*sizeof(int)) {
+		ffpmsg("bad number of bit planes");
+		return(DATA_DECOMPRESSION_ERR);
+	}
+
 	stat = dodecode(infile, a, *nx, *ny, nbitplanes);
+	if (!stat && nextchar > inputend) {
+		ffpmsg("input ends early");
+		stat = DATA_DECOMPRESSION_ERR;
+	}
 	/*
 	 * put sum of all pixels back into pixel 0
 	 */
@@ -1129,6 +1160,11 @@ char tmagic[2];
 	/* initialize the byte read position to the beginning of the array */;
 	nextchar = 0;
 	
+	/* opencodecs: the fixed part, through the bit plane counts */
+	if (inputend < 2 + 3*4 + 8 + 3) {
+		ffpmsg("input too short");
+		return(DATA_DECOMPRESSION_ERR);
+	}
 	/*
 	 * File starts either with special 2-byte magic code or with
 	 * FITS keyword "SIMPLE  ="
@@ -1145,7 +1181,9 @@ char tmagic[2];
 	*ny =readint(infile);				/* y size of image			*/
 	*scale=readint(infile);				/* scale factor for digitization	*/
 	
-        if ((*nx) > INT_MAX/(*ny)) {
+	/* opencodecs: a negative dimension passed both checks below, and a
+	   zero one divided by zero */
+        if (*nx <= 0 || *ny <= 0 || (*nx) > INT_MAX/(*ny)) {
                 ffpmsg("numerical overflow during decompression");
                 return(DATA_DECOMPRESSION_ERR);
         }
@@ -1160,7 +1198,17 @@ char tmagic[2];
 
 	qread(infile, (char *) nbitplanes, sizeof(nbitplanes));
 
+	/* opencodecs: more bit planes than a pixel has bits */
+	if (max(max(nbitplanes[0], nbitplanes[1]), nbitplanes[2]) > 8*sizeof(LONGLONG)) {
+		ffpmsg("bad number of bit planes");
+		return(DATA_DECOMPRESSION_ERR);
+	}
+
 	stat = dodecode64(infile, a, *nx, *ny, nbitplanes);
+	if (!stat && nextchar > inputend) {
+		ffpmsg("input ends early");
+		stat = DATA_DECOMPRESSION_ERR;
+	}
 	/*
 	 * put sum of all pixels back into pixel 0
 	 */
@@ -1334,6 +1382,7 @@ unsigned char *scratch;
 	 * log2n is log2 of max(nqx,nqy) rounded up to next power of 2
 	 */
 	nqmax = (nqx>nqy) ? nqx : nqy;
+	nqmax = max(nqmax, 1);	/* opencodecs: log(0) */
 	log2n = (int) (log((float) nqmax)/log(2.0)+0.5);
 	if (nqmax > (1<<log2n)) {
 		log2n += 1;
@@ -1343,7 +1392,9 @@ unsigned char *scratch;
 	 */
 	nqx2=(nqx+1)/2;
 	nqy2=(nqy+1)/2;
-	scratch = (unsigned char *) malloc((size_t)nqx2*nqy2);
+	/* opencodecs: an image one pixel wide or high has quadrants with no
+	   rows or no columns, whose codes are still expanded in scratch */
+	scratch = (unsigned char *) malloc((size_t)max(nqx2, 1)*max(nqy2, 1));
 	if (scratch == (unsigned char *) NULL) {
 		ffpmsg("qtree_decode: insufficient memory");
 		return(DATA_DECOMPRESSION_ERR);
@@ -1357,6 +1408,11 @@ unsigned char *scratch;
 		 * Was bitplane was quadtree-coded or written directly?
 		 */
 		b = input_nybble(infile);
+		if (nextchar > inputend) {	/* opencodecs */
+			free(scratch);
+			ffpmsg("input ends early");
+			return(DATA_DECOMPRESSION_ERR);
+		}
 
 		if(b == 0) {
 			/*
@@ -1425,6 +1481,7 @@ unsigned char *scratch;
 	 * log2n is log2 of max(nqx,nqy) rounded up to next power of 2
 	 */
 	nqmax = (nqx>nqy) ? nqx : nqy;
+	nqmax = max(nqmax, 1);	/* opencodecs: log(0) */
 	log2n = (int) (log((float) nqmax)/log(2.0)+0.5);
 	if (nqmax > (1<<log2n)) {
 		log2n += 1;
@@ -1434,7 +1491,9 @@ unsigned char *scratch;
 	 */
 	nqx2=(nqx+1)/2;
 	nqy2=(nqy+1)/2;
-	scratch = (unsigned char *) malloc((size_t)nqx2*nqy2);
+	/* opencodecs: an image one pixel wide or high has quadrants with no
+	   rows or no columns, whose codes are still expanded in scratch */
+	scratch = (unsigned char *) malloc((size_t)max(nqx2, 1)*max(nqy2, 1));
 	if (scratch == (unsigned char *) NULL) {
 		ffpmsg("qtree_decode64: insufficient memory");
 		return(DATA_DECOMPRESSION_ERR);
@@ -1448,6 +1507,11 @@ unsigned char *scratch;
 		 * Was bitplane was quadtree-coded or written directly?
 		 */
 		b = input_nybble(infile);
+		if (nextchar > inputend) {	/* opencodecs */
+			free(scratch);
+			ffpmsg("input ends early");
+			return(DATA_DECOMPRESSION_ERR);
+		}
 
 		if(b == 0) {
 			/*
@@ -1735,7 +1799,7 @@ int i, j, k;
 int s00;
 int plane_val;
 
-	plane_val = 1 << bit;
+	plane_val = (int) (1u << bit);
 	
 	/*
 	 * expand each 2x2 block
@@ -2032,7 +2096,7 @@ int i, j, k;
 int s00;
 LONGLONG plane_val;
 
-	plane_val = ((LONGLONG) 1) << bit;
+	plane_val = (LONGLONG) (1ULL << bit);
 
 	/*
 	 * expand each 2x2 block
@@ -2452,7 +2516,7 @@ unsigned char b[4];
 	 */
 	for (i=0; i<4; i++) qread(infile,(char *) &b[i],1);
 	a = b[0];
-	for (i=1; i<4; i++) a = (a<<8) + b[i];
+	for (i=1; i<4; i++) a = (int) (((unsigned int) a<<8) + b[i]);
 	return(a);
 }
 
@@ -2474,7 +2538,7 @@ unsigned char b[8];
 	 */
 	for (i=0; i<8; i++) qread(infile,(char *) &b[i],1);
 	a = b[0];
-	for (i=1; i<8; i++) a = (a<<8) + b[i];
+	for (i=1; i<8; i++) a = (LONGLONG) (((unsigned long long) a<<8) + b[i]);
 	return(a);
 }
 
@@ -2501,7 +2565,7 @@ static void qread(unsigned char *file, char buffer[], int n)
 
 /* THE BIT BUFFER */
 
-static OC_THREAD_LOCAL int buffer2;			/* Bits waiting to be input	*/
+static OC_THREAD_LOCAL unsigned int buffer2;			/* Bits waiting to be input	*/
 static OC_THREAD_LOCAL int bits_to_go;			/* Number of bits still in buffer */
 
 /* INITIALIZE BIT INPUT */
@@ -2522,8 +2586,7 @@ static int input_bit(unsigned char *infile)
 {
 	if (bits_to_go == 0) {			/* Read the next byte if no	*/
 
-		buffer2 = infile[nextchar];
-		nextchar++;
+		buffer2 = next_byte(infile);
 		
 		bits_to_go = 8;
 	}
@@ -2547,8 +2610,7 @@ static int input_nbits(unsigned char *infile, int n)
 		 * need another byte's worth of bits
 		 */
 
-		buffer2 = (buffer2<<8) | (int) infile[nextchar];
-		nextchar++;
+		buffer2 = (buffer2<<8) | next_byte(infile);
 		bits_to_go += 8;
 	}
 	/*
@@ -2570,8 +2632,7 @@ static int input_nybble(unsigned char *infile)
 		 * need another byte's worth of bits
 		 */
 
-		buffer2 = (buffer2<<8) | (int) infile[nextchar];
-		nextchar++;
+		buffer2 = (buffer2<<8) | next_byte(infile);
 		bits_to_go += 8;
 	}
 	/*
@@ -2621,8 +2682,7 @@ if (bits_to_go != 8) input_nbits(infile, bits_to_go);
 		/*
 		 * refill the buffer with next byte
 		 */
-		buffer2 = (buffer2<<8) | (int) infile[nextchar];
-		nextchar++;
+		buffer2 = (buffer2<<8) | next_byte(infile);
 		array[kk]     = (int) ((buffer2>>4) & 15);
 		array[kk + 1] = (int) ((buffer2) & 15);    /* no shift required */
 		kk += 2;
@@ -2634,8 +2694,7 @@ if (bits_to_go != 8) input_nbits(infile, bits_to_go);
 		/*
 		 * refill the buffer with next byte
 		 */
-		buffer2 = (buffer2<<8) | (int) infile[nextchar];
-		nextchar++;
+		buffer2 = (buffer2<<8) | next_byte(infile);
 		array[kk]     = (int) ((buffer2>>shift1) & 15);
 		array[kk + 1] = (int) ((buffer2>>shift2) & 15);
 		kk += 2;

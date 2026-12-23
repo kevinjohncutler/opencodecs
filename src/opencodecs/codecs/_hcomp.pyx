@@ -41,14 +41,14 @@ cnp.import_array()
 
 cdef extern from "fits_hdecompress_api.h" nogil:
     int fits_hdecompress(
-        unsigned char* input, int smooth, int* a, int na,
+        unsigned char* input, long inlen, int smooth, int* a, int na,
         int* ny, int* nx, int* scale, int* status,
     )
     # cfitsio uses ``LONGLONG`` (= long long in our fitsio2.h stub) for
     # the 64-bit variant. ``long long`` here matches both the C ABI
     # and Cython's strict pointer typing.
     int fits_hdecompress64 "fits_hdecompress64" (
-        unsigned char* input, int smooth, long long* a, int na,
+        unsigned char* input, long inlen, int smooth, long long* a, int na,
         int* ny, int* nx, int* scale, int* status,
     )
 
@@ -117,6 +117,9 @@ def decode_raw(
     srcsize = src_mv.shape[0]
     if srcsize < 4:
         raise HcompError("hcompress decode: input too short")
+    if srcsize > 0x7fffffff:
+        raise HcompError(
+            f"hcompress decode: input too large ({srcsize} > 2^31)")
     src_ptr = <unsigned char*> &src_mv[0]
 
     if bytes_per_pixel == 4 or bytes_per_pixel == 2 or bytes_per_pixel == 1:
@@ -126,7 +129,7 @@ def decode_raw(
         try:
             with nogil:
                 status = fits_hdecompress(
-                    src_ptr, smooth, a32, max_pixels,
+                    src_ptr, <long> srcsize, smooth, a32, max_pixels,
                     &ny, &nx, &scale, &status,
                 )
             if status != 0:
@@ -152,7 +155,7 @@ def decode_raw(
         try:
             with nogil:
                 status = fits_hdecompress64(
-                    src_ptr, smooth, <long long*> a64, max_pixels,
+                    src_ptr, <long> srcsize, smooth, <long long*> a64, max_pixels,
                     &ny, &nx, &scale, &status,
                 )
             if status != 0:
