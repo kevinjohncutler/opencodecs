@@ -248,3 +248,23 @@ def test_htj2k_more_tiles_than_bytes(call, ysize, tile):
 def test_htj2k_image_larger_than_memory():
     stream = _patched(HTJ2K, 8, struct.pack(">IIIIII", 2**17, 2**17, 0, 0, 2**17, 2**17))
     _refused("_openjph", "m.decode(data)", stream, "MemoryError", "16 GiB", _ONE_GIB)
+
+
+# ---- WebP ----
+
+# Two 8 x 8 frames.
+WEBP = _unpack(
+    "c-jl{baQKAU|<M$bqWXzu!!ISvYCLG9gH0PJbl@Ky#GJ|;`zF%F~9&sMG8<kP@fMUP(+{o"
+    "03!ptfZ$(#7nlFcAk|u!su@741>veMw5XXZ{NLE|qMm^P0GhQKuK")
+
+
+def test_webp_animation_canvas():
+    at = WEBP.index(b"VP8X") + 12
+    canvas = (2**24 - 1).to_bytes(3, "little") + (254).to_bytes(3, "little")
+    stream = _patched(WEBP, at, canvas)
+    # The frame count no longer allocates two canvases of 16 GiB.
+    done = _child("from opencodecs.codecs import _webp as m\n"
+                  "print(m.frame_count(data))\n", stream)
+    assert (done.returncode, done.stdout.strip()) == (0, "2")
+    _refused("_webp", "m.decode_animation(data)", stream, "MemoryError",
+             "at least 64 GiB", _ONE_GIB)

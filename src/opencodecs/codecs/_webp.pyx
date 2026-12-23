@@ -26,6 +26,8 @@ from webp cimport (
     WebPGetFeatures, WebPBitstreamFeatures,
     WebPDecodeRGBInto, WebPDecodeRGBAInto,
     VP8_STATUS_OK,
+    WebPDemuxer, WebPDemux, WebPDemuxDelete, WebPDemuxGetI,
+    WEBP_FF_CANVAS_WIDTH, WEBP_FF_CANVAS_HEIGHT, WEBP_FF_FRAME_COUNT,
     WebPData, WebPAnimInfo, WebPAnimDecoder, WebPAnimDecoderOptions,
     WebPAnimDecoderOptionsInit, WebPAnimDecoderNew, WebPAnimDecoderGetInfo,
     WebPAnimDecoderGetNext, WebPAnimDecoderReset, WebPAnimDecoderDelete,
@@ -360,28 +362,30 @@ def decode(data, *, hasalpha=None, out=None) -> np.ndarray:
 def frame_count(data) -> int:
     """How many frames an animated WebP holds; 1 for a still.
 
-    Reads the animation header only. A still has no ANIM chunk, so
-    WebPAnimDecoderNew refuses it and the answer is 1 without decoding
-    anything.
+    Reads the chunk headers only: a WebPAnimDecoder would allocate two
+    canvases of the size the header claims, up to 16 GiB each.
     """
     cdef:
         const uint8_t[::1] src
         WebPData wd
-        WebPAnimDecoder* dec = NULL
-        WebPAnimInfo info
 
     src = data if isinstance(data, (bytes, bytearray)) else bytes(data)
     wd.bytes = &src[0]
     wd.size = <size_t> src.shape[0]
-    dec = WebPAnimDecoderNew(&wd, NULL)
-    if dec == NULL:
-        return 1                       # not an animation
+    return max(1, _canvas(&wd)[2])     # 0: not a file libwebp can parse
+
+
+cdef tuple _canvas(const WebPData* wd):
+    """(width, height, frames) of a WebP file, zeros when it is damaged."""
+    cdef WebPDemuxer* demux = WebPDemux(wd)
+    if demux == NULL:
+        return 0, 0, 0
     try:
-        if not WebPAnimDecoderGetInfo(dec, &info):
-            return 1
-        return int(info.frame_count)
+        return (int(WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH)),
+                int(WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT)),
+                int(WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT)))
     finally:
-        WebPAnimDecoderDelete(dec)
+        WebPDemuxDelete(demux)
 
 
 def decode_animation(data, *, numthreads: int | None = None):
@@ -410,6 +414,8 @@ def decode_animation(data, *, numthreads: int | None = None):
         cnp.npy_intp shape[3]
         size_t nbytes
 
+    from opencodecs.core.memory import check_memory
+
     src = data if isinstance(data, (bytes, bytearray)) else bytes(data)
     wd.bytes = &src[0]
     wd.size = <size_t> src.shape[0]
@@ -419,6 +425,10 @@ def decode_animation(data, *, numthreads: int | None = None):
     opts.color_mode = MODE_RGBA
     opts.use_threads = 0 if (numthreads is not None and numthreads <= 1) else 1
 
+    # libwebp holds two canvases, and each frame is returned as one.
+    width, height, count = _canvas(&wd)
+    check_memory(4 * width * height * (2 + count),
+                 f"a WebP animation of {count} frames of {width} x {height}")
     dec = WebPAnimDecoderNew(&wd, &opts)
     if dec == NULL:
         raise WebpError(

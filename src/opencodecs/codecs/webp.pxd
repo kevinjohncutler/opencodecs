@@ -105,6 +105,18 @@ cdef extern from 'webp/demux.h' nogil:
         const uint8_t* bytes
         size_t size
 
+    ctypedef struct WebPDemuxer:
+        pass
+
+    ctypedef enum WebPFormatFeature:
+        WEBP_FF_CANVAS_WIDTH
+        WEBP_FF_CANVAS_HEIGHT
+        WEBP_FF_FRAME_COUNT
+
+    WebPDemuxer* WebPDemux(const WebPData*)
+    void WebPDemuxDelete(WebPDemuxer*)
+    unsigned int WebPDemuxGetI(const WebPDemuxer*, WebPFormatFeature)
+
     ctypedef struct WebPAnimInfo:
         unsigned int canvas_width
         unsigned int canvas_height
