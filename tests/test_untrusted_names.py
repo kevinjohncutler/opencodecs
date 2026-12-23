@@ -157,3 +157,63 @@ def test_zarr_refuses_object_arrays(tmp_path, dtype):
     root = _zarr2(tmp_path / "a.zarr", bytes(1024), dtype=dtype)
     with pytest.raises(ValueError, match="Python objects"):
         OmeZarrArray(root)
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_zarr_separator_cannot_leave_the_array(tmp_path, version):
+    side = tmp_path / "side"
+    side.mkdir()
+    (side / "0").write_bytes(CANARY)
+    root = tmp_path / "a.zarr"
+    if version == 2:
+        _zarr2(root, CANARY, dimension_separator="/../../side/")
+        (root / "0").mkdir()
+    else:
+        _zarr3(root, CANARY, [{"name": "bytes"}], separator="/../../side/")
+    with pytest.raises(ValueError, match="separator"):
+        OmeZarrArray(root)
+
+
+class _DictStore(dict):
+    supports_range = False
+
+
+@pytest.mark.parametrize("path", ["../other", "a/../../other", "..\\other",
+                                  "C:/other", "C:other", 3])
+def test_ome_zarr_level_cannot_leave_the_group(tmp_path, path):
+    _zarr2(tmp_path / "other", CANARY)
+    group = tmp_path / "g.zarr"
+    (group / "a").mkdir(parents=True)
+    attrs = json.dumps({"multiscales": [{"datasets": [{"path": path}]}]})
+    (group / ".zgroup").write_text('{"zarr_format": 2}')
+    (group / ".zattrs").write_text(attrs)
+    store = _DictStore({".zgroup": b'{"zarr_format": 2}', ".zattrs": attrs.encode()})
+    for source in ({"path": group}, {"store": store}):
+        with pytest.raises(ValueError, match="outside its own folder"):
+            OmeZarrPyramidDataset(**source)
+
+
+def test_ome_zarr_level_paths_start_at_the_group(tmp_path):
+    """A leading slash means the group, not the root of the disk."""
+    _zarr2(tmp_path / "other", CANARY)
+    group = tmp_path / "g.zarr"
+    want = np.arange(64, dtype=np.uint8).reshape(8, 8)
+    _zarr2(group / "scale" / "0", want.tobytes())
+    (group / ".zgroup").write_text('{"zarr_format": 2}')
+    for path in ("scale/0", "/scale/0"):
+        (group / ".zattrs").write_text(json.dumps(
+            {"multiscales": [{"datasets": [{"path": path}]}]}))
+        np.testing.assert_array_equal(OmeZarrPyramidDataset(group).read_region(0), want)
+    (group / ".zattrs").write_text(json.dumps(
+        {"multiscales": [{"datasets": [{"path": str(tmp_path / "other")}]}]}))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        OmeZarrPyramidDataset(group)
+
+
+@pytest.mark.parametrize("name", ["./C:/x/secret.bin", ".\\C:\\x", "raw/C:secret.bin"])
+def test_a_drive_letter_counts_in_any_part_of_a_name(name):
+    from opencodecs.core.references import name_inside
+
+    with pytest.raises(ValueError, match="outside its own folder"):
+        name_inside(name, "x")
+    assert name_inside("raw/12:30.bin", "x") == "raw/12:30.bin"

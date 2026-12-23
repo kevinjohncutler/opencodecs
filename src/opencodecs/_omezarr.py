@@ -49,6 +49,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 
 from .core.pyramid import PyramidLevel, PyramidReader, _normalize_axis
+from .core.references import name_inside
 
 
 # ---------------------------------------------------------------------------
@@ -596,6 +597,13 @@ _V3_DTYPE_MAP = {
 }
 
 
+def _separator(value) -> str:
+    """The separator in chunk names, which becomes part of their path."""
+    if value not in ("/", "."):
+        raise ValueError(f"OmeZarrArray: invalid chunk separator {value!r}")
+    return value
+
+
 class OmeZarrArray:
     """Read access to one Zarr v2 or v3 array.
 
@@ -727,7 +735,7 @@ class OmeZarrArray:
         outer_chunks = tuple(grid["chunk_shape"])
         self.fill_value = meta.get("fill_value", 0)
         codecs = meta.get("codecs", [])
-        self._chunk_key_sep = (
+        self._chunk_key_sep = _separator(
             meta.get("chunk_key_encoding", {})
             .get("configuration", {})
             .get("separator", "/")
@@ -785,7 +793,7 @@ class OmeZarrArray:
                 "OmeZarrArray: an array of Python objects is not image data")
         self.fill_value = meta.get("fill_value", 0)
         self._codecs = meta.get("compressor")
-        self._chunk_key_sep = meta.get("dimension_separator", ".")
+        self._chunk_key_sep = _separator(meta.get("dimension_separator", "."))
         if meta.get("order", "C") != "C":
             # F-order would mean re-arranging chunk axes on decode;
             # zarr-python writes C by default in OME-Zarr.
@@ -1686,6 +1694,9 @@ class OmeZarrPyramidDataset(PyramidReader):
         sub-URL. Custom stores are handed a *prefixed view* that
         rewrites ``key -> rel/key`` so each level looks like a
         standalone Zarr array."""
+        # Zarr paths start at the group, with or without a leading slash.
+        rel = name_inside(rel.strip("/") if isinstance(rel, str) else rel,
+                          "OmeZarrPyramidDataset")
         if isinstance(self._store, _FsStore):
             return OmeZarrArray(self._store.root / rel,
                                 allow_codecs=self._allow_codecs)
