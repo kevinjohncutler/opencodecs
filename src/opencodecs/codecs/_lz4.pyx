@@ -225,6 +225,11 @@ def decode(data, *, out=None):
         # ----- one frame with its size recorded: decode straight into
         # an exact-size bytes object -----
         if info.contentSize > 0:
+            # A byte of LZ4 decodes to at most 255.
+            if info.contentSize // 255 > srcsize:
+                raise Lz4Error(
+                    f'lz4 decode: the frame declares {info.contentSize} '
+                    f'bytes, more than {srcsize} bytes of LZ4 can hold')
             dst_size = <size_t> info.contentSize
             out_bytes = PyBytes_FromStringAndSize(NULL, <Py_ssize_t> dst_size)
             # Memoryview cast for the output pointer — same pattern as

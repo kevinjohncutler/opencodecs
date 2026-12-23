@@ -213,3 +213,13 @@ def test_heif_aperture_beyond_coded_image(width, height):
 def test_heif_error_text_that_is_not_utf8():
     stream = _patched(HEIC, HEIC.index(b"hvc1"), b"\xf0\xffc1")
     _refused("_heif", "m.decode(data)", stream, "HeifError")
+
+
+@pytest.mark.parametrize("size", [2**40, 2**63 + 5])
+def test_lz4_frame_content_size(size):
+    descriptor = b"\x68" + b"\x40" + struct.pack("<Q", size)
+    xxh32 = pytest.importorskip("opencodecs.codecs._lz4").xxh32
+    frame = (b"\x04\x22\x4d\x18" + descriptor
+             + bytes([xxh32(descriptor) >> 8 & 0xFF])
+             + struct.pack("<I", 4 | 0x80000000) + b"abcd" + bytes(4))
+    _refused("_lz4", "m.decode(data)", frame, "Lz4Error", "can hold")
