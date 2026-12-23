@@ -315,6 +315,14 @@ jobs:
             "$PY" ci/check_wheel_contents.py "$wheel"
           done
 
+      # Fails when the repair step bundled a library that THIRD-PARTY.md
+      # does not list for this platform (0.8.0 shipped x265 that way).
+      - name: Verify bundled libraries against THIRD-PARTY.md
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" ci/check_wheel_licenses.py wheelhouse/*.whl
+
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.cell.os }}-${{ matrix.cell.archs_linux }}${{ matrix.cell.archs_windows }}${{ matrix.cell.archs_macos }}-${{ matrix.python }}
