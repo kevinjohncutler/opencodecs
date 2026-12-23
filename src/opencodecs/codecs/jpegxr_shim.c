@@ -65,7 +65,12 @@ static int sample_bytes(int bitdepth)
  * The buffer is sized from the container's pixel format, but jxrlib writes
  * pixels as the codestream's own header describes them, and never compares
  * the two. A damaged file whose codestream has more channels or wider
- * samples than its container says would be written past the buffer's end. */
+ * samples than its container says would be written past the buffer's end.
+ *
+ * Images with subsampled color as output (YUV 4:2:0 and 4:2:2) are refused:
+ * jxrlib halves its tables of output offsets for them, and reads past those
+ * when the internal format is not subsampled as well or when the width or
+ * height is odd. It takes whatever it finds there for offsets to write to. */
 static int layout_agrees(const PKImageDecode *decoder,
                          const PKPixelInfo *pixel)
 {
@@ -80,8 +85,11 @@ static int layout_agrees(const PKImageDecode *decoder,
         && coded->cfColorFormat != YUV_422 && coded->cfColorFormat != YUV_444
         && coded->cfColorFormat != CMYK && coded->cfColorFormat != NCOMPONENT)
         return 0;
+    if (image->cfColorFormat == YUV_420 || image->cfColorFormat == YUV_422)
+        return 0;
     if (pixel->bdBitDepth == BD_1)
-        return image->bdBitDepth == BD_1;
+        return image->bdBitDepth == BD_1 && image->cfColorFormat == Y_ONLY
+               && coded->cfColorFormat == Y_ONLY;
     if (bytes == 0 || bytes != sample_bytes(pixel->bdBitDepth))
         return 0;
     samples = pixel->cbitUnit / (8 * bytes);
@@ -89,27 +97,28 @@ static int layout_agrees(const PKImageDecode *decoder,
     case Y_ONLY:
         written = 1;
         break;
-    case YUV_420:
-    case YUV_422:
-        /* Several pixels to a unit; no other container format has that. */
-        if (pixel->cfColorFormat != image->cfColorFormat)
-            return 0;
-        written = image->cfColorFormat == YUV_420 ? 6 : 4;
-        break;
     case YUV_444:
     case NCOMPONENT:
         written = coded->cChannel;
         break;
     case CMYK:
+        written = 4;
+        break;
     case CF_RGBE:
+        /* It is made from three channels, which these need not have. */
+        if (coded->cfColorFormat == NCOMPONENT)
+            return 0;
         written = 4;
         break;
     case CF_RGB:
-        written = coded->cfColorFormat == NCOMPONENT ? coded->cChannel : 3;
+        written = 3;
         break;
     default:
         return 0;
     }
+    /* Whatever the image says it is, jxrlib then writes every channel. */
+    if (coded->cfColorFormat == NCOMPONENT)
+        written = coded->cChannel;
     return written <= samples;
 }
 
@@ -146,28 +155,64 @@ static size_t u32(const unsigned char *p)
     return u16(p) | (size_t)u16(p + 2) << 16;
 }
 
-/* Whether the container's caption entries are byte strings of the stream.
+/* The tags whose value jxrlib copies out of the file (ReadPropvar). */
+static int is_descriptive(unsigned tag)
+{
+    switch (tag) {
+    case 0x010d:                /* document name */
+    case 0x010e:                /* image description */
+    case 0x010f:                /* camera make */
+    case 0x0110:                /* camera model */
+    case 0x011d:                /* page name */
+    case 0x0129:                /* page number */
+    case 0x0131:                /* software */
+    case 0x0132:                /* date and time */
+    case 0x013b:                /* artist */
+    case 0x013c:                /* host computer */
+    case 0x4746:                /* rating in stars */
+    case 0x4749:                /* rating value */
+    case 0x8298:                /* copyright */
+    case 0x9c9b:                /* caption */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Whether jxrlib can read the container's directory.
  *
- * jxrlib terminates a caption through the pointer it was read into without
- * looking whether reading worked: for a caption with an impossible length
- * the pointer is NULL, and for one of type SHORT it is a number from the
- * file. */
-static int captions_readable(const unsigned char *data, size_t size)
+ * It copies a text into a block of the declared length plus 2, computed in
+ * 32 bits: for the two largest lengths the block has 0 or 1 bytes, and the
+ * rest of the file goes into it. It terminates a caption through the pointer
+ * it was read into without looking whether reading worked: for a caption
+ * with an impossible length the pointer is NULL, and for one of type SHORT
+ * it is a number from the file. And it parses entries past the end of the
+ * file as well, from whatever its variables held. */
+static int directory_readable(const unsigned char *data, size_t size)
 {
     enum { BYTE_TYPE = 1, ASCII_TYPE = 2, UNDEFINED_TYPE = 7,
            CAPTION = 0x9c9b };
     size_t at, count;
 
     if (size < 8 || (at = u32(data + 4)) > size - 2)
-        return 1;               /* jxrlib refuses it */
+        return 0;
     count = u16(data + at);
-    for (at += 2; count > 0 && size - at >= 12; count--, at += 12) {
-        const unsigned type = u16(data + at + 2);
-        const size_t length = u32(data + at + 4);
-        if (u16(data + at) == CAPTION
-            && (length == 0 || length > size
-                || (type != BYTE_TYPE && type != ASCII_TYPE
-                    && type != UNDEFINED_TYPE)))
+    for (at += 2; count > 0; count--, at += 12) {
+        unsigned tag, type;
+        size_t length;
+        int is_text;
+
+        if (size - at < 12)
+            return 0;
+        tag = u16(data + at);
+        type = u16(data + at + 2);
+        length = u32(data + at + 4);
+        is_text = type == BYTE_TYPE || type == ASCII_TYPE
+                  || type == UNDEFINED_TYPE;
+        if (tag == CAPTION && (length == 0 || !is_text))
+            return 0;
+        if (is_text && is_descriptive(tag)
+            && (length > size || length > 0xffffffffu - 2))
             return 0;
     }
     return 1;
@@ -187,7 +232,7 @@ int oc_jxr_open(const void *data, size_t size, oc_jxr **handle,
     *handle = NULL;
     memset(info, 0, sizeof(*info));
     if (data == NULL || size == 0
-        || !captions_readable((const unsigned char *)data, size))
+        || !directory_readable((const unsigned char *)data, size))
         return OC_JXR_EINVAL;
     err = OC_JXR(CreateWS_Memory)(&stream, (void *)data, size);
     if (err < 0)

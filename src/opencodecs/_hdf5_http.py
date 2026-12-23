@@ -142,6 +142,11 @@ def open_remote_hdf5(
     closing flushes the keep-alive HTTP connection and shuts down
     the prefetch thread pool.
 
+    The handle is h5py's own, so what is read through it is decoded by
+    libhdf5 and its filter plugins, without the check that the ``hdf5``
+    codec's reader applies to names of other files. Open a file you do not
+    trust with ``oc.open(url, format="hdf5")``.
+
     Parameters mirror :class:`opencodecs._tiff_http.HTTPDataSource`
     so the same prefetch / cache tuning works for HDF5 just like for
     cloud-optimized GeoTIFF.

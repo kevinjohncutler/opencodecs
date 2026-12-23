@@ -155,6 +155,13 @@ static int oc_read_offsets(oc_chunks* c, int64_t n) {
 }
 
 
+/* A chunk's header: n bytes at h. */
+static int oc_check_header(const uint8_t* h, size_t n) {
+    return oc_blosc2_foreign(h, n) ? OC_B2ND_FOREIGN
+        : oc_blosc2_hollow(h, n) ? BLOSC2_ERROR_INVALID_HEADER : 0;
+}
+
+
 /* Chunk n, before anything decompresses it. */
 static int oc_check_chunk(const oc_chunks* c, blosc2_schunk* sc, int64_t n) {
     int rc;
@@ -166,13 +173,12 @@ static int oc_check_chunk(const oc_chunks* c, blosc2_schunk* sc, int64_t n) {
         rc = c->offsets[n] < 0 ? 0
             : c->offsets[n] > INT64_MAX - c->start ? BLOSC2_ERROR_INVALID_HEADER
             : oc_read_at(c, c->start + c->offsets[n], h, sizeof(h));
-        if (rc == 0 && c->offsets[n] >= 0 && oc_blosc2_foreign(h, sizeof(h)))
-            rc = OC_B2ND_FOREIGN;
+        if (rc == 0 && c->offsets[n] >= 0) rc = oc_check_header(h, sizeof(h));
     } else {
         uint8_t* chunk = NULL;
         bool needs_free = false;
         rc = blosc2_schunk_get_lazychunk(sc, n, &chunk, &needs_free);
-        if (rc >= 0) rc = oc_blosc2_foreign(chunk, (size_t)rc) ? OC_B2ND_FOREIGN : 0;
+        if (rc >= 0) rc = oc_check_header(chunk, (size_t)rc);
         if (needs_free) free(chunk);
     }
     if (rc == 0 && c->checked != NULL) c->checked[n] = 1;

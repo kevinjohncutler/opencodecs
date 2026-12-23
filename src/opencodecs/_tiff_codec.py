@@ -23,6 +23,7 @@ import mmap
 import os
 import sys
 import threading
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -850,7 +851,13 @@ class TiffPage:
           * byte order matches host (otherwise need byteswap)
         """
         view = out.view(np.uint8).reshape(-1)
-        total = sum(self.byte_counts)
+        # Every path below copies exactly these. A count without an offset is
+        # no strip, and a fraction of a byte, which a tag can hold, is none.
+        n = min(len(self.offsets), len(self.byte_counts))
+        offsets, counts = list(self.offsets[:n]), list(self.byte_counts[:n])
+        if type(sum(offsets)) is not int or type(sum(counts)) is not int:
+            offsets, counts = list(map(int, offsets)), list(map(int, counts))
+        total = sum(counts)
         if total < view.nbytes:
             # The rest of ``out`` would stay as the allocator left it.
             raise ValueError(
@@ -866,17 +873,13 @@ class TiffPage:
         path = self._stream._src
         held = getattr(self._stream, "_fd", None)
         if (isinstance(path, (str, os.PathLike)) and isinstance(held, io.IOBase)
-                and len(self.offsets) > 0):
-            offsets = np.asarray(self.offsets, dtype=np.int64)
-            counts = np.asarray(self.byte_counts, dtype=np.int64)
-            total = int(counts.sum())
-            if (total <= view.nbytes
-                    and np.array_equal(offsets[1:], offsets[:-1] + counts[:-1])):
-                from .core.io import read_file_into
-                read_file_into(path, int(offsets[0]), view[:total],
-                               numthreads=numthreads, mapping=self._stream._mmap,
-                               fd=held.fileno())
-                return
+                and n > 0 and total == view.nbytes
+                and offsets == list(accumulate(counts[:-1], initial=offsets[0]))):
+            from .core.io import read_file_into
+            read_file_into(path, offsets[0], view,
+                           numthreads=numthreads, mapping=self._stream._mmap,
+                           fd=held.fileno())
+            return
         # In-memory bytes/memoryview source (or a mapping). The whole TIFF
         # buffer is reachable via the read_at callable's `_buf`
         # attribute; pass it to a Cython memcpy loop and run all strip
@@ -884,7 +887,7 @@ class TiffPage:
         src_buf = getattr(self._stream._read, "_buf", None)
         if src_buf is not None:
             try:
-                _tiff_copy_strips(src_buf, view, self.offsets, self.byte_counts)
+                _tiff_copy_strips(src_buf, view, offsets, counts)
                 return
             except Exception:
                 # Fall back to the generic path below on any unexpected
@@ -897,22 +900,16 @@ class TiffPage:
         # batch the strip fetches into one parallel + coalesced call.
         # Otherwise serial loop matches the old code exactly.
         read_many = getattr(self._stream._read, "read_many", None)
-        if read_many is not None and len(self.offsets) > 1:
-            ranges = [
-                (int(self.offsets[i]), int(self.byte_counts[i]))
-                for i in range(len(self.offsets))
-            ]
-            blobs = read_many(ranges)
+        if read_many is not None and n > 1:
+            blobs = read_many(list(zip(offsets, counts)))
             write_off = 0
-            for raw, nbytes in zip(blobs, (r[1] for r in ranges)):
+            for raw, nbytes in zip(blobs, counts):
                 view[write_off:write_off + nbytes] = np.frombuffer(raw, dtype=np.uint8)
                 write_off += nbytes
             return
 
         write_off = 0
-        for idx in range(len(self.offsets)):
-            offset = int(self.offsets[idx])
-            nbytes = int(self.byte_counts[idx])
+        for offset, nbytes in zip(offsets, counts):
             raw = self._stream._read(offset, nbytes)
             view[write_off:write_off + nbytes] = np.frombuffer(raw, dtype=np.uint8)
             write_off += nbytes

@@ -393,6 +393,96 @@ def test_hdf5_does_not_read_other_files(h5_files, name):
                             allow_external=True).tobytes() == CANARY
 
 
+def test_hdf5_reads_percent_signs_in_names_as_hdf5_does(tmp_path):
+    """HDF5 reads "%%" in the names of a virtual dataset as "%", and "%b" as
+    a number, so the dataset called "x%%y" is not the one it opens."""
+    h5py = pytest.importorskip("h5py")
+    secret = tmp_path / "secret.bin"
+    secret.write_bytes(CANARY)
+    data = np.frombuffer(CANARY, np.uint8)
+
+    def view(f, name, source, dataset):
+        layout = h5py.VirtualLayout(shape=(64,), dtype="u1")
+        layout[:] = h5py.VirtualSource(source, dataset, shape=(64,))
+        f.create_virtual_dataset(name, layout, fillvalue=0)
+
+    def each(f, name, source, dataset):
+        """A view of dataset0, dataset1, ..., one to a row."""
+        unlimited = h5py.h5s.UNLIMITED
+        rows = h5py.h5s.create_simple((1, 64), (unlimited, 64))
+        rows.select_hyperslab((0, 0), (unlimited, 1), (1, 64), (1, 64))
+        plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        plist.set_virtual(rows, source, dataset, h5py.h5s.create_simple((64,)))
+        space = h5py.h5s.create_simple((1, 64), (unlimited, 64))
+        h5py.h5d.create(f.id, name, h5py.h5t.STD_U8LE, space, plist)
+
+    folder = tmp_path / "scan"
+    folder.mkdir()
+    for name in ("main.h5", "near.h5", "50%.h5"):
+        with h5py.File(folder / name, "w") as f:
+            f["50%"] = data
+            for raw in ("x%y", "d0"):
+                f.create_dataset(raw, (64,), "u1", external=[(str(secret), 0, 64)])
+            f["x%%y"] = f["d%b"] = np.zeros(64, "u1")
+    with h5py.File(folder / "main.h5", "a") as f:
+        for where, source in (("own", "."), ("near", "near.h5")):
+            view(f, f"{where} plain", source, "50%%")
+            view(f, f"{where} escaped", source, "x%%y")
+            each(f, f"{where} each".encode(), source.encode(), b"d%b")
+        view(f, "near file", "50%%.h5", "50%%")
+        each(f, b"each file", b"near%b.h5", b"d0")
+    codec, main = oc.get_codec("hdf5"), folder / "main.h5"
+    for name in ("own plain", "near plain", "near file"):
+        assert codec.decode(main, dataset=name).tobytes() == CANARY, name
+    assert codec.decode(main.read_bytes(), dataset="own plain").tobytes() == CANARY
+    for name in ("own escaped", "own each", "near escaped", "near each", "each file"):
+        with pytest.raises(ValueError, match="allow_external"):
+            codec.decode(main, dataset=name)
+        with pytest.raises(ValueError, match="another file"):
+            codec.decode(main.read_bytes(), dataset=name)
+        if name != "each file":
+            got = codec.decode(main, dataset=name, allow_external=True)
+            assert got.tobytes() == CANARY, name
+
+
+def test_hdf5_looks_beside_the_target_of_a_link_to_the_main_file(tmp_path):
+    """HDF5 looks for the other file beside the name the main one was opened
+    by, and then beside the file that this name is a symbolic link to."""
+    h5py = pytest.importorskip("h5py")
+    scan, links = tmp_path / "scan", tmp_path / "links"
+    scan.mkdir()
+    links.mkdir()
+    (tmp_path / "secret.bin").write_bytes(CANARY)
+    with h5py.File(scan / "near.h5", "w") as f:
+        f["d"] = np.frombuffer(CANARY, np.uint8)
+        f.create_dataset("raw", (64,), "u1",
+                         external=[(str(tmp_path / "secret.bin"), 0, 64)])
+    with h5py.File(scan / "main.h5", "w") as f:
+        for dataset in ("d", "raw"):
+            layout = h5py.VirtualLayout(shape=(64,), dtype="u1")
+            layout[:] = h5py.VirtualSource("near.h5", dataset, shape=(64,))
+            f.create_virtual_dataset(f"view {dataset}", layout, fillvalue=0)
+            f[f"link {dataset}"] = h5py.ExternalLink("near.h5", dataset)
+            f[f"moved {dataset}"] = h5py.ExternalLink("/gone/near.h5", dataset)
+    try:
+        (links / "main.h5").symlink_to(scan / "main.h5")
+    except OSError:
+        pytest.skip("this user cannot make symbolic links")
+    codec = oc.get_codec("hdf5")
+    for main in (scan / "main.h5", links / "main.h5"):
+        for kind in ("view", "link", "moved"):
+            try:
+                with h5py.File(main, "r") as f:
+                    found = f[f"{kind} d"][()].tobytes() == CANARY
+            except (KeyError, OSError):
+                found = False       # Windows has no such search
+            assert found or os.name == "nt", (main, kind)
+            if found:
+                assert codec.decode(main, dataset=f"{kind} d").tobytes() == CANARY
+                with pytest.raises(ValueError, match="allow_external"):
+                    codec.decode(main, dataset=f"{kind} raw")
+
+
 def test_hdf5_climbs_from_the_target_of_a_symbolic_link(tmp_path):
     """After a link to a folder, ".." is the folder above that one, except
     on Windows. The file beside the main one is only what the name looks
@@ -643,9 +733,55 @@ def test_redirect_to_a_local_service_is_refused(two_servers, monkeypatch, scope)
         assert response.read() == b"[]"
 
 
+def test_a_remote_server_cannot_redirect_back_to_a_local_one(monkeypatch):
+    """The caller asked a local server, which handed over to a remote one."""
+    from opencodecs.core import http_open
+
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            to = {"/start": f"http://127.0.0.1:{remote.server_port}/away",
+                  "/away": f"http://127.0.0.1:{local.server_port}/back"}.get(self.path)
+            self.send_response(302 if to else 200)
+            if to:
+                self.send_header("Location", to)
+            self.send_header("Content-Length", "0" if to else "2")
+            self.end_headers()
+            self.wfile.write(b"" if to else b"[]")
+
+    local, remote = servers = [
+        http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) for _ in range(2)]
+    for server in servers:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    where = {local.server_port: "loopback", remote.server_port: None}
+    monkeypatch.setattr(http_open, "_local_scope",
+                        lambda sock: where[sock.getpeername()[1]])
+    url = f"http://127.0.0.1:{local.server_port}"
+    try:
+        with pytest.raises(http_open.RedirectError, match="loopback"):
+            http_open.open_url(url + "/start")
+        assert seen == ["/start", "/away"]
+        with http_open.open_url(url + "/back") as response:
+            assert response.read() == b"[]"
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
 @pytest.mark.parametrize("address, scope", [
     ("127.0.0.1", "loopback"), ("::1", "loopback"), ("::ffff:127.0.0.1", "loopback"),
     ("169.254.169.254", "link-local"), ("fe80::1%en0", "link-local"),
+    ("100.100.100.200", "metadata"), ("168.63.129.16", "metadata"),
+    ("fd00:ec2::254", "metadata"), ("fd20:ce::254", "metadata"),
     ("192.0.2.1", None), ("10.0.0.1", None), ("2001:db8::1", None)])
 def test_local_scope(address, scope):
     from opencodecs.core.http_open import _local_scope

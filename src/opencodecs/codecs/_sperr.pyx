@@ -295,6 +295,20 @@ def _has_infinite_step(data, int ndim, bint header):
     return False
 
 
+def _chunk_sizes(vol, chunk):
+    """The number of values in each chunk of ``vol``, in stream order: the
+    last chunk of an axis takes what remains of it, more or less than
+    ``chunk`` (see :func:`_chunk_count`)."""
+    axes = []
+    for v, c in zip(vol, chunk):
+        n = _chunk_count((v,), (c,))
+        axes.append([c] * (n - 1) + [v - c * (n - 1)])
+    for z in axes[2]:
+        for y in axes[1]:
+            for x in axes[0]:
+                yield x * y * z
+
+
 def _chunk_count(vol, chunk):
     """How many chunks sperr::chunk_volume cuts ``vol`` into: whole
     chunks per axis, plus one for a remainder longer than half a chunk,
@@ -439,13 +453,12 @@ def _check_coded_bits(head, Py_ssize_t at, nvals, what):
     return _SPECK_HEADER_LEN + (bits + 7) // 8
 
 
-def _check_speck(data, Py_ssize_t start, Py_ssize_t end, nvals,
-                 bint whole=True):
+def _check_speck(data, Py_ssize_t start, Py_ssize_t end, nvals):
     """Raise SperrError unless ``data[start:end]`` has the layout of a
     SPECK_FLT stream, so SPERR's decoder is not handed a stream that
     ends inside its fixed fields or holds values its writer never
-    produces. ``nvals`` is the number of values the stream codes, or
-    with ``whole=False`` (one chunk of several) an upper bound on it.
+    produces. ``nvals`` is the number of values the stream codes. SPERR
+    copies that many out of a constant chunk, however few it declares.
 
     A stream cut short inside its coded bits passes: SPERR reads such
     a prefix by design (progressive decoding). One with no coded byte at
@@ -466,7 +479,7 @@ def _check_speck(data, Py_ssize_t start, Py_ssize_t end, nvals,
                 "sperr: a constant field's coded data must be its 17-byte "
                 f"header, got {n} bytes")
         count = _struct.unpack_from('<Q', head, 1)[0]
-        if count != nvals if whole else count > nvals:
+        if count != nvals:
             raise SperrError(
                 f"sperr: constant field of {count} values, the header "
                 f"dimensions hold {nvals}")
@@ -544,10 +557,9 @@ def stream_info(data):
         raise SperrError(
             f"sperr: header accounts for {header_len + sum(lens)} bytes, "
             f"the stream has {len(data)}")
-    nvals = vol[0] * vol[1] * vol[2]
     pos = header_len
-    for length in lens:
-        _check_speck(data, pos, pos + length, nvals, nchunks == 1)
+    for length, nvals in zip(lens, _chunk_sizes(vol, chunk)):
+        _check_speck(data, pos, pos + length, nvals)
         pos += length
     return 3, is_float, (int(vol[2]), int(vol[1]), int(vol[0]))
 

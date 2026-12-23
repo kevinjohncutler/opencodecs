@@ -138,22 +138,33 @@ class ExternalData:
         # A name that starts so can be another host's, or a device.
         if not self._on_disk or name.replace("\\", "/").startswith(("//", "/??/")):
             self._refuse(what, name)
-        home = os.path.dirname(_located(group.file.filename))
-        path = _located(os.path.join(home, name))
-        if not self._inside(os.path.dirname(path)):
-            if os.path.exists(path):
-                self._refuse(what, name)
-            # HDF5 looks beside the file for an absolute name it cannot find.
-            path = os.path.join(home, os.path.basename(path))
-        if os.path.exists(path):
+        path = self._find(what, group.file.filename, name)
+        if path is None and (os.path.isabs(name) or os.path.splitdrive(name)[0]
+                             or name.startswith(("/", os.sep))):
+            # HDF5 looks for the last part of an absolute name it cannot find.
+            path = self._find(what, group.file.filename, os.path.basename(name))
+        if path is not None:
             # As HDF5 opens the file of a link; two ways at once are an error.
             weak = h5p.create(h5p.FILE_ACCESS)
             weak.set_fclose_degree(h5f.CLOSE_WEAK)
             with h5py.File(h5f.open(os.fsencode(path), h5f.ACC_RDONLY, weak)) as other:
                 self._follow(other, target, links)
-        elif os.path.exists(name):
-            # Not beside the file, so HDF5 tries the current directory.
-            self._refuse(what, name)
+
+    def _find(self, what, file, name):
+        """The path at which HDF5 finds ``name``, which ``file`` refers to,
+        or None. Raises ``error`` if that is outside this file's folder.
+
+        HDF5 looks beside the file, in the current directory, and then beside
+        the target of a symbolic link that the file was opened through.
+        """
+        for folder in (os.path.dirname(_located(file)), "",
+                       os.path.dirname(os.path.realpath(file))):
+            path = _located(os.path.join(folder, name))
+            if os.path.exists(path):
+                if not self._inside(os.path.dirname(path)):
+                    self._refuse(what, name)
+                return path
+        return None
 
     def _inside(self, folder):
         return any(folder == own or folder.startswith(os.path.join(own, ""))
@@ -189,21 +200,23 @@ class ExternalData:
             return
         for name, source in sorted({(part.file_name, part.dset_name)
                                     for part in dataset.virtual_sources()}):
+            # In both names HDF5 reads "%%" as "%", and expands "%b" to any
+            # number of names. What is looked up here must be what it opens.
+            for text in (name, source):
+                if "%" in text.replace("%%", ""):
+                    self._refuse(dataset.name, text)
+            name, source = name.replace("%%", "%"), source.replace("%%", "%")
             if name == ".":
                 self._visit(self.get(dataset.file, source), seen)
                 continue
-            # HDF5 expands "%b" in these names, to any number of files.
-            if home is None or "%" in name:
+            if home is None:
                 self._refuse(dataset.name, name)
             name_inside(name, self._what, self._error,
                         "; pass allow_external=True if you trust it")
-            path = os.path.join(home, name)
-            if os.path.exists(path):
+            path = self._find(dataset.name, where, name)
+            if path is not None:
                 with h5py.File(path, "r") as other:
                     self._visit(self.get(other, source), seen)
-            elif os.path.exists(name):
-                # Not beside the file, so HDF5 tries the current directory.
-                self._refuse(dataset.name, name)
 
 
 def _located(path) -> str:

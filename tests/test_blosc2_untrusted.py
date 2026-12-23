@@ -138,3 +138,16 @@ def test_a_chunk_of_blocks_without_bytes_is_refused():
     """
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert p.returncode == 0 and "SURVIVED" in p.stdout, (p.returncode, p.stderr)
+
+
+def test_a_frame_with_a_chunk_that_has_no_block_table():
+    """The same chunk that decode refuses, inside a frame."""
+    b2nd = pytest.importorskip("opencodecs.codecs._b2nd")
+    image = (np.arange(64 * 64, dtype="u2") // 7).reshape(64, 64)
+    frame = bytearray(b2nd.encode(image, compressor="lz4"))
+    at, = struct.unpack_from(">i", frame, 11)
+    assert np.array_equal(b2nd.decode(bytes(frame)), image)
+    frame[at + 4:at + 8] = bytes(4)         # no bytes,
+    frame[at + 30] |= 1                     # in blocks of any length
+    with pytest.raises(b2nd.B2ndError):
+        b2nd.decode(bytes(frame))

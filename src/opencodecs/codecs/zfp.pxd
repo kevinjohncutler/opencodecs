@@ -83,6 +83,9 @@ cdef extern from "zfp.h" nogil:
     unsigned int zfp_stream_set_precision(zfp_stream* stream,
                                           unsigned int precision)
     double zfp_stream_set_accuracy(zfp_stream* stream, double tolerance)
+    int zfp_stream_set_params(zfp_stream* stream, unsigned int minbits,
+                              unsigned int maxbits, unsigned int maxprec,
+                              int minexp)
 
     size_t zfp_compress(zfp_stream* stream, const zfp_field* field)
     size_t zfp_decompress(zfp_stream* stream, zfp_field* field)

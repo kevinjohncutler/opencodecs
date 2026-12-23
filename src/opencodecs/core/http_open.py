@@ -4,9 +4,10 @@ It differs from urllib's own in what a server can bring about:
 
 * The caller's headers, credentials usually, go only to the server they were
   given for. urllib repeats them to whichever one a redirect names.
-* A redirect to a loopback or link-local address is followed only from a
-  server on such an address: a remote one must not choose what a program
-  reads from its own machine or its cloud's metadata service.
+* A redirect to a loopback or link-local address, or to a cloud's metadata
+  service at another one, is followed only from a server on such an address:
+  a remote one must not choose what a program reads from its own machine or
+  from that service.
 * Only ``http`` and ``https`` URLs open, not ``file`` or ``ftp`` ones.
 """
 
@@ -21,6 +22,12 @@ import urllib.request
 _REQUEST_HEADERS = frozenset(("range", "accept", "accept-encoding", "user-agent"))
 
 
+#: Where clouds serve a machine's credentials, besides link-local addresses:
+#: Alibaba, Azure, AWS over IPv6, and Google over IPv6.
+_METADATA = frozenset(map(ipaddress.ip_address, (
+    "100.100.100.200", "168.63.129.16", "fd00:ec2::254", "fd20:ce::254")))
+
+
 class RedirectError(ValueError):
     """A server redirected to an address that is not followed."""
 
@@ -33,28 +40,30 @@ def _origin(url: str) -> tuple[str, str]:
 
 
 def _local_scope(sock) -> str | None:
-    """"loopback" or "link-local" if ``sock``'s other end is that, or None."""
+    """"loopback", "link-local", or "metadata" if ``sock``'s other end is
+    that, or None."""
     address = ipaddress.ip_address(sock.getpeername()[0].partition("%")[0])
     address = getattr(address, "ipv4_mapped", None) or address
     return ("loopback" if address.is_loopback else
-            "link-local" if address.is_link_local else None)
+            "link-local" if address.is_link_local else
+            "metadata" if address in _METADATA else None)
 
 
 def _check_address(request, sock) -> None:
     """Refuse a redirect that leads from another kind of address to a local one.
 
-    The address is the connection's own, so a name that resolves to a local
-    address is caught as well. A proxy's address says nothing.
+    The server that sent the redirect is what counts, not the one the caller
+    asked, which may have handed over to a remote one. The address is the
+    connection's own, so a name that resolves to a local address is caught
+    as well. A proxy's address says nothing.
     """
     if request.has_proxy() or getattr(request, "_tunnel_host", None):
         return
-    first = getattr(request, "asked", request)
-    scope = _local_scope(sock)
-    if first is request:
-        request.scope = scope
-    elif scope and getattr(first, "scope", None) != scope:
+    request.scope = scope = _local_scope(sock)
+    sender = getattr(request, "sender", None)
+    if sender is not None and scope and getattr(sender, "scope", None) != scope:
         raise RedirectError(
-            f"{first.host} redirects to {request.host}, a {scope} address, "
+            f"{sender.host} redirects to {request.host}, a {scope} address, "
             f"which is not followed")
 
 
@@ -62,7 +71,7 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
-            new.asked = getattr(req, "asked", req)
+            new.sender = req
             if _origin(newurl) != _origin(req.full_url):
                 new.headers = {name: value for name, value in new.headers.items()
                                if name.lower() in _REQUEST_HEADERS}

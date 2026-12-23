@@ -277,8 +277,14 @@ class TiffPyramidReader(PyramidReader):
             tile = page._decode_segment_pixels(blobs[i] if raw is None else raw, tx, ty)
             tile_y0, tile_x0 = ty * th, tx * tw
             in_y0, in_x0 = max(y0 - tile_y0, 0), max(x0 - tile_x0, 0)
-            in_y1 = min(y1 - tile_y0, tile.shape[0])
-            in_x1 = min(x1 - tile_x0, tile.shape[1])
+            in_y1 = min(y1 - tile_y0, th, page.height - tile_y0)
+            in_x1 = min(x1 - tile_x0, tw, page.width - tile_x0)
+            if tile.shape[0] < in_y1 or tile.shape[1] < in_x1:
+                # The rest of ``out`` would stay as the allocator left it.
+                raise ValueError(
+                    f"TIFF: damaged file: segment ({ty}, {tx}) holds "
+                    f"{tile.shape[0]}x{tile.shape[1]} pixels and covers "
+                    f"{in_y1}x{in_x1}")
             out_y0, out_x0 = tile_y0 + in_y0 - y0, tile_x0 + in_x0 - x0
             target = out[..., plane] if n_planes > 1 else out
             target[out_y0:out_y0 + in_y1 - in_y0,

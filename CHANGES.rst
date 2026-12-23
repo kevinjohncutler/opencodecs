@@ -46,21 +46,28 @@ Security: other files, and the network
 
 - NRRD, HDF5, EMD, Imaris, Zarr, OME-Zarr, and NDTiff readers no longer
   follow a name in the data to a file outside the dataset's folder. NRRD,
-  HDF5, EMD, and Imaris take ``allow_external=True`` for files you trust.
+  HDF5, EMD, and Imaris take ``allow_external=True`` for files you trust. A
+  virtual dataset whose sources are numbered with ``%b`` needs it too, even
+  when they are in the same folder.
 - Windows: a crafted HDF5, EMD, or Imaris file could make Windows connect to
   another computer that the file names. Such names are refused before
   anything is opened.
 - DICOMweb, Zarr over HTTP, and whole-file downloads no longer send your
   headers, which usually hold credentials, to another server after a
-  redirect. A redirect to a loopback or link-local address, such as a cloud
-  machine's metadata service, is an error, and only ``http`` and ``https``
-  URLs are opened.
+  redirect. A redirect to a loopback or link-local address, or to a cloud
+  machine's metadata service, is an error, also after a detour through
+  another server, and only ``http`` and ``https`` URLs are opened.
 
 Security: damaged and crafted files
 
 - The decoders for JPEG XR, FITS (H-compress and PLIO), B2ND, ZFP, TIFF,
   HEIF, SPERR, BMP, and Radiance HDR, and ``jpeg_transcode`` and
   ``jpeg_merge``, no longer read or write outside their buffers.
+- An uncompressed TIFF whose strips are too short, or a TIFF tile smaller
+  than its place in the image, is an error. The missing pixels were whatever
+  the memory held before.
+- JPEG XR files with subsampled color (YUV 4:2:0 and 4:2:2) are refused.
+  Their pixels do not fit the array that opencodecs makes for them.
 - A Blosc2 chunk of about 40 bytes could crash the process, also in a Zarr
   array. Chunks of bytes that were never written read as zeros instead of
   stray memory.

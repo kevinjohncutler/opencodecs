@@ -601,3 +601,104 @@ def test_sperr_stream_with_bit_planes_and_no_bits():
                 refuses(RuntimeError, oc.read, data, format="sperr")
         assert oc.read(whole[:header + 64], format="sperr").shape == (64, 64)
     """)
+
+
+_ZFP_LIMIT = """
+def limited(stream, maxbits):
+    \"\"\"A fixed-rate stream whose header states other bits per block.\"\"\"
+    head = int.from_bytes(stream[:12], "little") & ((1 << 84) - 1)
+    return (head | (maxbits - 1) << 84).to_bytes(12, "little") + bytes(stream[12:])
+"""
+
+
+def test_zfp_refuses_blocks_smaller_than_what_they_start_with():
+    # zfp subtracted the 9 or 12 bits that a float or double block starts
+    # with from the limit, unsigned, and then read on past the input.
+    _need("_zfp")
+    _child("""
+        for dtype, starts in ((np.float32, 9), (np.float64, 12)):
+            whole = _zfp.encode(volume.astype(dtype), mode="rate", rate=8)
+            n = _zfp.block_grid(whole)["n_blocks"]
+            blocks = np.empty((n, 4, 4, 4), dtype)
+            assert limited(whole, 512) == whole
+            for maxbits in (1, 2, starts - 1):
+                bad = limited(whole, maxbits)
+                for data in (bad, bad[:12 + (n * maxbits + 7) // 8]):
+                    for f, args in ((_zfp.decode, ()), (_zfp.block_grid, ()),
+                                    (_zfp.decode_block, (n - 1,)),
+                                    (_zfp.decode_block_range, (0, n, blocks))):
+                        refuses(ZfpError, f, data, *args)
+            good = limited(whole, starts)
+            assert _zfp.decode(good).shape == volume.shape
+            assert _zfp.decode_block(good, n - 1).shape == (4, 4, 4)
+            _zfp.decode_block_range(good, 0, n, blocks)
+    """, _PRELUDE + _ZFP + _ZFP_LIMIT)
+
+
+def test_sperr_constant_chunk_with_fewer_values_than_it_covers():
+    # SPERR copied the whole chunk out of an array of the declared count.
+    _need("_sperr")
+    _child("""
+        from opencodecs.codecs import _sperr
+        import opencodecs as oc
+        codec = oc.get_codec("sperr")
+        # SPERR adds a short remainder to the last chunk.
+        for shape, chunks in (((64, 64, 64), 8), ((33, 45, 70), 2)):
+            whole = bytes(codec.encode(np.full(shape, 7, np.float32), CHUNKS))
+            assert (codec.decode(whole) == 7).all()
+            at, found = 0, 0
+            seven = struct.pack("<d", 7)
+            while (at := whole.find(seven, at + 1)) >= 0:
+                found += 1
+                for count in (1, struct.unpack_from("<Q", whole, at - 8)[0] - 1):
+                    bad = bytearray(whole)
+                    struct.pack_into("<Q", bad, at - 8, count)
+                    refuses((ValueError, RuntimeError), codec.decode, bytes(bad),
+                            match="constant")
+            assert found == chunks, found
+    """.replace("CHUNKS", "chunk=(32, 32, 32)"))
+
+
+def test_tiff_strips_that_leave_part_of_the_image_unwritten():
+    _tiff_child("""
+        long, longs = (lambda *v: struct.pack(f"<{len(v)}I", *v)), 4
+        pixels = bytes(range(256)) * 2
+
+        def strips(offsets, counts, kind=4, pack=long):
+            # 16 rows of 16 in strips of 8 rows; the tables follow the IFD.
+            tables = long(*offsets) + pack(*counts)
+            return tiff(page(16, 16, rows=8,
+                             t273=(4, len(offsets), long(400)),
+                             t279=(kind, len(counts), long(400 + 4 * len(offsets)))),
+                        tail=b"").ljust(400, b"\\0") + tables.ljust(200, b"\\0") + pixels
+
+        good = strips((600, 728), (128, 128))
+        got = oc.read(good, format="tiff")
+        assert got.shape == (16, 16) and got.tobytes() == pixels[:256]
+
+        # A count that belongs to no strip made up for the missing bytes.
+        both(cheap, strips((600, 728), (128, 64, 64)))
+        both(cheap, strips((600, 728), (64, 64, 128, 128)))
+        both(cheap, strips((600, 700), (100, 100, 56)))
+        # Counts of half a byte more than is copied.
+        doubles = lambda *v: struct.pack(f"<{len(v)}d", *v)
+        both(cheap, strips((600, 727), (127.5, 128.5), 12, doubles))
+
+        # In 64 bits the sum wrapped to a number that passed.
+        quads = lambda *v: struct.pack(f"<{len(v)}Q", *v)
+        both(cheap, strips((600, 728), (128, 2**63 - 1), 16, quads))
+        both(cheap, strips((600, 728), (2**63 - 1, 2**63 - 1), 16, quads))
+    """)
+
+
+def test_tiff_region_of_a_tile_smaller_than_its_place():
+    _need("_png")
+    _tiff_child("""
+        jxl = oc.get_codec("jpeg").encode(np.full((8, 16), 200, np.uint8))
+        entries = page(16, 16, compression=7, offset=300, nbytes=len(jxl))
+        data = tiff(entries).ljust(300, b"\\0") + jxl
+        with oc.open_pyramid(data, format="tiff") as r:
+            got = r.read_region(0, y=(0, 8), x=(0, 16))
+            assert got.shape == (8, 16)
+            refuses((ValueError, RuntimeError), r.read_region, 0, y=(0, 16), x=(0, 16))
+    """)

@@ -150,6 +150,29 @@ def test_jpegxr_codestream_wider_than_container(at, value):
     _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "pixel format")
 
 
+def _jxr_format(last):
+    """The gray image's file, naming another pixel format."""
+    gray = bytes.fromhex("24c3dd6f034efe4bb1853d77768dc908")
+    return _patched(JXR_GRAY, JXR_GRAY.index(gray) + 15, bytes([last]))
+
+
+@pytest.mark.parametrize("container, header, internal", [
+    (0x08, 0x01, b"\xC1\xF0"),      # gray, coded as 16 components
+    (0x08, 0x01, b"\xC1\x10"),      # and as 2
+    (0x1C, 0x41, b"\xC1\xF0"),      # CMYK, coded as 16 components
+    (0x44, 0x11, b"\xC1\xF0"),      # YUV 4:2:0
+    (0x44, 0x11, b"\x01"),          # YUV 4:2:0, coded without color
+    (0x44, 0x11, b"\x21"),          # and as itself
+    (0x45, 0x21, b"\x01"),          # YUV 4:2:2, coded without color
+    (0x05, 0x10, b"\x01"),          # one bit per pixel, subsampled
+    (0x05, 0x00, b"\xC1\xF0"),      # one bit per pixel of 16 components
+])
+def test_jpegxr_writes_more_than_the_container_holds(container, header, internal):
+    stream = _patched(_jxr_format(container), _GRAY_HEADER + 11, bytes([header]))
+    stream = _patched(stream, _GRAY_HEADER + 16, internal)
+    _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "pixel format")
+
+
 @pytest.mark.parametrize("at, value", [
     (11, 0x07),     # 32-bit alpha samples for an 8-bit image
     (11, 0x81),     # RGBE
@@ -161,20 +184,53 @@ def test_jpegxr_alpha_plane_is_not_one(at, value):
     _refused("_jpegxr", "m.decode(data)", stream, "JpegXrError", "pixel format")
 
 
+def _jxr_with_tag(tag, type_, count, value=0x40000000, after=bytes(4)):
+    """The gray image with a directory entry added. The directory is written
+    after the image, and ``after`` follows it."""
+    start = struct.unpack_from("<I", JXR_GRAY, 4)[0]
+    n = struct.unpack_from("<H", JXR_GRAY, start)[0]
+    entries = JXR_GRAY[start + 2:start + 2 + 12 * n]
+    entry = struct.pack("<HHII", tag, type_, count, value)
+    return (_patched(JXR_GRAY, 4, struct.pack("<I", len(JXR_GRAY)))
+            + struct.pack("<H", n + 1) + entries + entry + after)
+
+
 @pytest.mark.parametrize("type_, count", [
     (1, 0x7FFFFFF0),    # longer than the file
     (3, 1),             # a number, which jxrlib used as an address
     (1, 0),
 ])
 def test_jpegxr_caption(type_, count):
-    # The same directory with a caption added, written after the image.
-    start = struct.unpack_from("<I", JXR_GRAY, 4)[0]
-    n = struct.unpack_from("<H", JXR_GRAY, start)[0]
-    entries = JXR_GRAY[start + 2:start + 2 + 12 * n]
-    caption = struct.pack("<HHII", 0x9C9B, type_, count, 0x40000000)
-    directory = struct.pack("<H", n + 1) + entries + caption + bytes(4)
-    stream = _patched(JXR_GRAY, 4, struct.pack("<I", len(JXR_GRAY))) + directory
-    _refused("_jpegxr", "m.info(data)", stream, "JpegXrError")
+    _refused("_jpegxr", "m.info(data)", _jxr_with_tag(0x9C9B, type_, count),
+             "JpegXrError")
+
+
+#: Every tag whose value jxrlib copies out of the file.
+_JXR_TEXTS = (0x010D, 0x010E, 0x010F, 0x0110, 0x011D, 0x0129, 0x0131, 0x0132,
+              0x013B, 0x013C, 0x4746, 0x4749, 0x8298, 0x9C9B)
+
+
+@pytest.mark.parametrize("tag", _JXR_TEXTS, ids=hex)
+def test_jpegxr_text_length_wraps(tag):
+    # The length plus 2 was computed in 32 bits, and the file copied into a
+    # block of that size.
+    for type_ in (1, 2, 7):
+        for count in (0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFD):
+            _refused("_jpegxr", "m.info(data)", _jxr_with_tag(tag, type_, count, 0),
+                     "JpegXrError")
+
+
+def test_jpegxr_directory_past_the_end():
+    whole = _jxr_with_tag(0x010E, 2, 5, 0, b"")
+    for cut in (1, 4, 11, 12):
+        _refused("_jpegxr", "m.info(data)", whole[:-cut], "JpegXrError")
+
+
+def test_jpegxr_text_that_is_there():
+    jxr = pytest.importorskip("opencodecs.codecs._jpegxr")
+    at = len(_jxr_with_tag(0x010E, 2, 5, 0, b""))
+    stream = _jxr_with_tag(0x010E, 2, 5, at, b"text\0")
+    assert jxr.decode(stream).shape == (16, 16)
 
 
 def test_jpegxr_more_pixels_than_the_data_holds():

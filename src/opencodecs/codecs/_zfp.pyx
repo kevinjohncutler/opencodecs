@@ -38,6 +38,7 @@ from zfp cimport (
     zfp_stream_maximum_size, zfp_stream_rewind,
     zfp_stream_set_bit_stream, zfp_stream_set_reversible,
     zfp_stream_set_rate, zfp_stream_set_precision, zfp_stream_set_accuracy,
+    zfp_stream_set_params,
     zfp_compress, zfp_decompress, zfp_write_header, zfp_read_header,
     zfp_stream_rate, zfp_stream_params, zfp_decode_block_float_3,
     zfp_decode_block_double_3, stream_rtell, stream_rseek,
@@ -72,6 +73,10 @@ cdef int _ndim_from_field(zfp_field* f) nogil:
 # The most bytes zfp_read_header reads: 148 header bits, in 64-bit words.
 _HEADER_BYTES = 24
 
+# zfp.h's ZFP_MIN_EXP, below which a stream is reversible, and ZFP_MAX_PREC.
+cdef int _MIN_EXP = -1074
+cdef unsigned int _MAX_PREC = 64
+
 
 cdef const uint8_t[::1] _whole_words(const uint8_t[::1] src):
     """``src``, zero-padded to whole 64-bit words and to a full header.
@@ -85,6 +90,48 @@ cdef const uint8_t[::1] _whole_words(const uint8_t[::1] src):
     return bytes(src) + bytes(n - src.shape[0])
 
 
+cdef int _check_maxbits(zfp_stream* zstream, zfp_field* field) except -1:
+    """Refuse a limit on the bits of a block that zfp would not keep to.
+
+    zfp subtracts the bits a block starts with (a flag, the exponent, and in
+    reversible mode the precision) from the limit without looking whether
+    that many are left. With fewer the result wraps around, and the block
+    then takes, or is written with, as many bits as its values can.
+    """
+    cdef unsigned int minbits, maxbits, maxprec, start = 0
+    cdef int minexp
+    zfp_stream_params(zstream, &minbits, &maxbits, &maxprec, &minexp)
+    if field.type == zfp_type_float:
+        start = 15 if minexp < _MIN_EXP else 9
+    elif field.type == zfp_type_double:
+        start = 19 if minexp < _MIN_EXP else 12
+    elif minexp < _MIN_EXP:
+        start = 5 if field.type == zfp_type_int32 else 6
+    if maxbits < start:
+        raise ZfpError(
+            f"zfp: a block of at most {maxbits} bits cannot hold the {start} "
+            f"it starts with")
+    return 0
+
+
+cdef size_t _longest(zfp_stream* zstream, zfp_field* field):
+    """The most bytes that zfp reads for ``field``.
+
+    zfp_stream_maximum_size counts the precision that the header states,
+    and the reversible decoder takes each block's own instead.
+    """
+    cdef unsigned int minbits, maxbits, maxprec
+    cdef int minexp
+    cdef size_t size
+    zfp_stream_params(zstream, &minbits, &maxbits, &maxprec, &minexp)
+    if minexp >= _MIN_EXP:
+        return zfp_stream_maximum_size(zstream, field)
+    zfp_stream_set_params(zstream, minbits, maxbits, _MAX_PREC, minexp)
+    size = zfp_stream_maximum_size(zstream, field)
+    zfp_stream_set_params(zstream, minbits, maxbits, maxprec, minexp)
+    return size
+
+
 cdef object _check_blocks(zfp_stream* zstream, zfp_field* field,
                           bitstream* bs, Py_ssize_t srcsize):
     """Refuse a stream too short for the blocks its header claims.
@@ -96,6 +143,7 @@ cdef object _check_blocks(zfp_stream* zstream, zfp_field* field,
     """
     cdef unsigned int minbits, maxbits, maxprec
     cdef int minexp
+    _check_maxbits(zstream, field)
     zfp_stream_params(zstream, &minbits, &maxbits, &maxprec, &minexp)
     nblocks = 1
     for n in (field.nx, field.ny, field.nz, field.nw):
@@ -204,6 +252,7 @@ def encode(arr, *,
                 f"rate/precision/accuracy"
             )
 
+        _check_maxbits(zstream, field)
         cap = zfp_stream_maximum_size(zstream, field)
         out = PyBytes_FromStringAndSize(NULL, <Py_ssize_t> cap)
         # Same memoryview-cast trick that _zstd.pyx uses: a uint8
@@ -366,6 +415,8 @@ def decode_block(data, index: int, *, out=None):
                     zstream, <float*> cnp.PyArray_DATA(out_arr))
         if got == 0:
             raise ZfpError(f"zfp_decode_block returned 0 for block {idx}")
+        if stream_rtell(bs) > 8 * <size_t> srcsize:
+            raise ZfpError(f"zfp: block {idx} runs past the end of the stream")
         return out_arr
     finally:
         if field != NULL:
@@ -470,6 +521,9 @@ def decode_block_range(data, start: int, stop: int, out):
         if got == 0:
             raise ZfpError(
                 f"zfp_decode_block returned 0 inside [{start}:{stop})")
+        if stream_rtell(bs) > 8 * <size_t> srcsize:
+            raise ZfpError(
+                f"zfp: blocks [{start}:{stop}) run past the end of the stream")
         return out_arr
     finally:
         if field != NULL:
@@ -626,7 +680,7 @@ def decode(data, *, out=None) -> 'np.ndarray':
         # take (untouched, those pages cost nothing); below, having read
         # past the real end is an error.
         header_bits = stream_rtell(bs)
-        room = zfp_stream_maximum_size(zstream, field)
+        room = _longest(zstream, field)
         if not fixed_size and room > <size_t> src.shape[0]:
             padded = calloc(room, 1)
             if padded == NULL:
