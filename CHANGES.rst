@@ -72,7 +72,7 @@ Security: damaged and crafted files
   array. Chunks of bytes that were never written read as zeros instead of
   stray memory.
 - A crafted LERC file of version 6 could free memory twice. The LERC in the
-  Linux and macOS wheels is patched; the one in the Windows wheels is not.
+  wheels is patched. A build from source against another copy of LERC is not.
 - A small TIFF, LZ4, HTJ2K, JPEG XR, or SPERR file can no longer claim an
   image that its data, or the machine's memory, cannot hold. Counting the
   frames of a WebP file no longer allocates the canvas.

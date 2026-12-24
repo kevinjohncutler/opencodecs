@@ -230,8 +230,9 @@ jobs:
           # and c-blosc2 build with clang-cl from the runner's LLVM: see
           # their build_* functions in the script for why. They install
           # into the conda prefix, so they replace the conda-forge builds
-          # that ci/environment.yml keeps for the Tests workflow.
-          bash bench/build_codec_libs.sh --only=xz,zfp,brotli,zstd,c-blosc2,SZ3,pcodec,SPERR,brunsli,mozjpeg
+          # that ci/environment.yml keeps for the Tests workflow. So does
+          # lerc, which needs patches/lerc.
+          bash bench/build_codec_libs.sh --only=xz,zfp,brotli,zstd,c-blosc2,lerc,SZ3,pcodec,SPERR,brunsli,mozjpeg
 
       # ---------- cibuildwheel ----------
       - name: Build wheels

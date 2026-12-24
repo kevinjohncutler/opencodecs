@@ -1123,19 +1123,26 @@ build_lerc() {
     # var we may not have set yet.
     local prev_prefix="${CMAKE_INSTALL_PREFIX:-}"
     local prev_cflags="${CMAKE_C_FLAGS_RELEASE_OVERRIDE:-}"
-    local lerc_prefix
+    local lerc_prefix cflags="-O3 -DNDEBUG" shared=OFF
     lerc_prefix="$(own_prefix lerc)"
+    # Windows: a DLL, as for SPERR, which replaces conda-forge's Lerc.dll
+    # (that one lacks patches/lerc). cl ignores -O3 (see COMMON_CFLAGS).
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) cflags="-O2 -Ob2 -DNDEBUG" shared=ON ;;
+    esac
     local build="$src/_build"
     rm -rf "$build"
     mkdir -p "$build"
     ( cd "$build" && cmake ${CMAKE_GEN[@]+"${CMAKE_GEN[@]}"} \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG" \
-        -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
+        -DCMAKE_C_FLAGS_RELEASE="$cflags" \
+        -DCMAKE_CXX_FLAGS_RELEASE="$cflags" \
+        -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL \
+        -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
         -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
-        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_SHARED_LIBS="$shared" \
         -DLERC_BUILD_TESTING=OFF \
         -DCMAKE_INSTALL_PREFIX="$lerc_prefix" \
         "$src" \
