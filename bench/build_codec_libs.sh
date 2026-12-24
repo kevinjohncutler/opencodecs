@@ -1204,13 +1204,18 @@ build_SZ3() {
 # ---- SPERR (wavelet-based scientific compressor) ----------------------
 build_SPERR() {
     local v="$(get_version SPERR)"
-    # "-static": a cache that holds the shared build of this version is stale.
-    is_built SPERR "$v-static" && { echo "  SPERR $v already built"; return; }
+    # The suffix makes a cache stale that holds the shared build of this
+    # version, or one with AVX2 (see below).
+    is_built SPERR "$v-static-baseline" && { echo "  SPERR $v already built"; return; }
     echo "==> SPERR $v"
     local src
     src=$(fetch_tar SPERR "$v" \
         "https://github.com/NCAR/SPERR/archive/refs/tags/v$v.tar.gz")
     apply_patches SPERR "$src"
+    # ENABLE_AVX2=OFF: on x86 SPERR compiles everything with -mavx2 -mfma
+    # by default and does not ask the processor, so an older one stops at an
+    # illegal instruction.
+    #
     # USE_OMP=OFF for portable wheels. macOS clang lacks an OpenMP
     # runtime by default (find_package(OpenMP) fails without libomp),
     # and MSVC's OpenMP 2.0 impl rejects SPERR's ``size_t`` loop
@@ -1260,6 +1265,7 @@ build_SPERR() {
                 -DBUILD_CLI_UTILITIES=OFF \
                 -DBUILD_UNIT_TESTS=OFF \
                 -DUSE_OMP=OFF \
+                -DENABLE_AVX2=OFF \
                 -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=ON \
                 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
             ;;
@@ -1275,13 +1281,14 @@ build_SPERR() {
                 -DBUILD_CLI_UTILITIES=OFF \
                 -DBUILD_UNIT_TESTS=OFF \
                 -DUSE_OMP=OFF \
+                -DENABLE_AVX2=OFF \
                 -DBUILD_SHARED_LIBS=OFF \
                 -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
                 -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
             rm -f "$PREFIX"/lib*/libSPERR*.dylib "$PREFIX"/lib*/libSPERR.so*
             ;;
     esac
-    mark_built SPERR "$v-static"
+    mark_built SPERR "$v-static-baseline"
 }
 
 # ---- CharLS (JPEG-LS reference impl) ----------------------------------

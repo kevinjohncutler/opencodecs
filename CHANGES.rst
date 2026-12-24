@@ -120,6 +120,12 @@ SPERR crashed in both. The LERC and SPERR in the macOS and Linux wheels are
 separate from any other copy now. A build from source against Homebrew's LERC
 is not.
 
+Other fixes:
+
+- ``sperr`` in the Linux and Windows wheels stopped the process with an
+  illegal instruction on x86 processors without AVX2. ``pcodec`` still needs
+  AVX2.
+
 What may break:
 
 - Zarr arrays that use numcodecs plugins need ``allow_codecs=``.
