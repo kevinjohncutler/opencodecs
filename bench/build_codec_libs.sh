@@ -902,8 +902,10 @@ build_libultrahdr() {
 build_libheif() {
     local v="$(get_version libheif)"
     # As for libavif, the marker records the encoder, so a libheif built
-    # with x265 does not count as built once ENABLE_X265 is 0.
-    local tag="$v"
+    # with x265 does not count as built once ENABLE_X265 is 0. The bare
+    # version is what older builds wrote, and they could link x265 without
+    # asking for it, so neither setting accepts it.
+    local tag="$v-nox265"
     [ "$ENABLE_X265" = "1" ] && tag="$v+x265"
     is_built libheif "$tag" && { echo "  libheif $tag already built"; return; }
     echo "==> libheif $tag"
