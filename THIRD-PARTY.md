@@ -241,6 +241,11 @@ against a modified version. Source for the versions above:
 
 * libheif: <https://github.com/strukturag/libheif/releases/tag/v1.23.7>
 * libde265: <https://github.com/strukturag/libde265/releases/tag/v1.1.3>
-* x265, only in the macOS and Windows wheels up to 0.8.0: 4.4 (macOS,
-  0.8.0): <https://github.com/Multicorewareinc/x265/releases/tag/4.4>;
-  3.5: <https://bitbucket.org/multicoreware/x265_git/src/3.5/>
+* x265, only in the macOS and Windows wheels of 0.2.0 to 0.8.0, as the
+  library itself reports its version:
+  * macOS 0.2.0 to 0.7.2, 4.3:
+    <https://github.com/Multicorewareinc/x265/releases/tag/4.3>
+  * macOS 0.8.0, 4.4:
+    <https://github.com/Multicorewareinc/x265/releases/tag/4.4>
+  * Windows 0.2.0 to 0.8.0, 3.5:
+    <https://bitbucket.org/multicoreware/x265_git/src/3.5/>
