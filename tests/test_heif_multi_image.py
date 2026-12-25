@@ -26,6 +26,7 @@ import pytest
 import opencodecs as oc
 
 from _libheif_writer import write_multi_image_heif, count_top_level_images
+from _heif_encoder import require_heif_encoder
 
 pytestmark = pytest.mark.skipif(
     not oc.has_codec("heif"), reason="libheif not built here")
@@ -58,6 +59,7 @@ def test_our_count_agrees_with_libheif(multi, tmp_path, codec):
 
 
 def test_a_single_image_heif_reports_one(codec):
+    require_heif_encoder()
     still = codec.encode(np.full((32, 40, 3), 90, dtype="u1"))
     assert codec.frame_count(still) == 1
 

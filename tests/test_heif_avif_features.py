@@ -23,6 +23,7 @@ import opencodecs as oc
 from opencodecs.core.color import (
     ColorSpec, SRGB, REC2020_PQ, REC2020_HLG, DISPLAY_P3,
 )
+from _heif_encoder import require_heif_encoder
 
 
 def _need(codec_name: str):
@@ -42,6 +43,7 @@ def test_heif_bit_depth_encode_decode_round_trip(bit_depth):
     For 10/12-bit, source values must fit within the requested bit
     depth (we left-align — values 0..2**bit_depth-1).
     """
+    require_heif_encoder()
     _need("heif")
     from opencodecs.codecs._heif import encode, decode
     rng = np.random.default_rng(0)
@@ -64,6 +66,7 @@ def test_heif_lossless_forces_chroma_444():
     silently mangles single-pixel color changes. With the override,
     a high-contrast color pattern that *exercises* chroma subsampling
     must round-trip bit-exact."""
+    require_heif_encoder()
     _need("heif")
     from opencodecs.codecs._heif import encode, decode
     # A pattern where each pixel column has a different chroma value.
@@ -79,6 +82,7 @@ def test_heif_color_nclx_round_trips_via_pillow_heif():
     """When color= is set, the encoder writes an NCLX color profile
     in the HEIF container. A reference reader (pillow-heif, which
     uses libheif independently) must read back the same profile."""
+    require_heif_encoder()
     pillow_heif = pytest.importorskip("pillow_heif")
     _need("heif")
     from opencodecs.codecs._heif import encode

@@ -21,6 +21,7 @@ import pytest
 import opencodecs as oc
 from opencodecs.backends import BackendUnavailable, BACKENDS, select
 from opencodecs.core.codec import has_codec
+from _heif_encoder import require_heif_encoder
 
 
 OPTIONAL = ("cupy", "nvidia.nvimgcodec", "PyNvVideoCodec", "objc", "Quartz",
@@ -187,6 +188,7 @@ def test_missing_pynvvideocodec_raises(monkeypatch):
 
 
 def test_nvvideocodec_plan_keeps_other_files_on_libheif():
+    require_heif_encoder()
     from opencodecs.backends._nvvideocodec import _plan
     color = _heif(_rgb(64, 96), level=90)
     plan, reason = _plan(color)
@@ -232,6 +234,7 @@ def test_nvvideocodec_color_follows_libheif():
 
 
 def test_hevc_sps_and_hvcc_from_libheif_stream():
+    require_heif_encoder()
     from opencodecs.backends import _bitstreams as bs, _heifbox as hb
     blob = _heif(_rgb(64, 96), level=50)
     items = hb.parse(blob)

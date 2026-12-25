@@ -9,6 +9,7 @@ import pytest
 import opencodecs as oc
 from opencodecs.core.buffers import array_output, byte_output
 from _ic_reference import skip_if_old_imagecodecs  # noqa: E402
+from _heif_encoder import require_heif_encoder
 
 pytestmark = skip_if_old_imagecodecs
 
@@ -84,6 +85,7 @@ DECODE_OPTIONS = {"sz3": {"dtype": np.float32}}
 
 @pytest.mark.parametrize("name,dtype", ARRAY_CASES)
 def test_public_array_destinations(name, dtype):
+    require_heif_encoder(name)
     available(name)
     data = (np.arange(64 * 80 * 3).reshape(64, 80, 3) % 127).astype(dtype)
     encoded = oc.write(None, data, format=name)
@@ -152,6 +154,7 @@ def test_webp_animation_destination_is_explicitly_unsupported():
 
 @pytest.mark.parametrize("name", ["webp", "avif", "heif"])
 def test_common_still_writer_rejects_sequence_at_submission(name):
+    require_heif_encoder(name)
     from opencodecs.core.codec import get_codec
     available(name)
     writer = get_codec(name).writer()
@@ -163,6 +166,7 @@ def test_common_still_writer_rejects_sequence_at_submission(name):
 
 
 def test_heif_destination_callback_short_writes_and_errors():
+    require_heif_encoder()
     import io
     available("heif")
     image = np.arange(32 * 48 * 3, dtype=np.uint8).reshape(32, 48, 3)

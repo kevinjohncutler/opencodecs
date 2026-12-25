@@ -16,6 +16,7 @@ from opencodecs._heif_codec import HeifCodec
 
 sys.path.insert(0, str(Path(__file__).parent))
 from _range_http_server import range_http_server
+from _heif_encoder import require_heif_encoder
 
 
 class CountingSource:
@@ -36,6 +37,7 @@ class CountingSource:
 
 @pytest.mark.parametrize("name", ["heif", "avif"])
 def test_public_metadata_open_uses_physical_http_ranges(name, tmp_path):
+    require_heif_encoder(name)
     pytest.importorskip(f"opencodecs.codecs._{name}")
     image = np.random.default_rng(49).integers(0, 256, (512, 512, 3), dtype="u1")
     path = tmp_path / f"image.{name}"
@@ -81,6 +83,7 @@ def test_jpeg2k_tiled_source_reads_only_requested_tiles(tmp_path):
 
 @pytest.mark.parametrize("name", ["jpeg2k", "heif"])
 def test_native_source_short_reads_and_borrowed_position(name):
+    require_heif_encoder(name)
     pytest.importorskip(f"opencodecs.codecs._{name}")
     data = np.random.default_rng(37).integers(0, 256, (71, 91, 3), dtype="u1")
     encoded = oc.write(None, data, format=name)
@@ -102,6 +105,7 @@ def test_native_source_short_reads_and_borrowed_position(name):
 
 @pytest.mark.parametrize("name", ["jpeg2k", "heif"])
 def test_native_source_propagates_original_error(name):
+    require_heif_encoder(name)
     pytest.importorskip(f"opencodecs.codecs._{name}")
     image = np.zeros((67, 71, 3), dtype="u1")
     encoded = oc.write(None, image, format=name)
@@ -120,6 +124,7 @@ def test_native_source_propagates_original_error(name):
 
 
 def test_heif_metadata_does_not_decode_first_image():
+    require_heif_encoder()
     pytest.importorskip("opencodecs.codecs._heif")
     data = np.random.default_rng(32).integers(0, 256, (512, 512, 3), dtype="u1")
     encoded = oc.write(None, data, format="heif")
@@ -135,6 +140,7 @@ def test_heif_metadata_does_not_decode_first_image():
 
 
 def test_heif_default_full_read_keeps_single_fetch(tmp_path, monkeypatch):
+    require_heif_encoder()
     pytest.importorskip("opencodecs.codecs._heif")
     import opencodecs._heif_codec as adapter
     image = np.random.default_rng(84).integers(0, 256, (256, 256, 3), dtype="u1")
