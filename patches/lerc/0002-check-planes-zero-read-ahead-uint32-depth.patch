@@ -1,0 +1,89 @@
+Check the byte planes of version 6 float blobs, write no unset bytes into
+them, and encode uint32 arrays with depth.
+
+- decodePackBits (fpl_EsriHuffman.cpp) copied or repeated bytes past the end
+  of its input, into the returned pixels, for a crafted blob with a valid
+  checksum.
+- DecodeHuffman refused an unknown plane flag only with an assert, so a
+  release build went on.
+- DecodeHuffmanFltSlice (fpl_Lerc2Ext.cpp) leaked the planes it had decoded
+  when a later one was refused.
+- EncodeHuffman counted a word after the coded bytes for the decoder to read
+  ahead and never wrote it, so each plane ended in four bytes of whatever
+  malloc returned.
+- Lerc2::WriteTiles took the type of `bDtInt ? zMinDiffInt : zMinDiffFlt`,
+  unsigned for uint32 data, so a negative difference between depth slices
+  became about 4.29e9 and the encode failed or crashed.
+
+The same changes as in opencodecs' vendored copy (3rdparty/lerc).
+
+diff --git a/src/LercLib/fpl_EsriHuffman.cpp b/src/LercLib/fpl_EsriHuffman.cpp
+--- a/src/LercLib/fpl_EsriHuffman.cpp
++++ b/src/LercLib/fpl_EsriHuffman.cpp
+@@ -54,6 +54,9 @@ bool decodePackBits(const unsigned char* ptr, const size_t size, size_t expected
+         return false;
+ 
+       int b1 = b + 1;
++      if ((size_t)b1 > size - i)
++        return false;
++
+       memcpy(&out[curr], &ptr[i], b1);
+       curr += b1;
+       i += b1;
+@@ -63,6 +66,9 @@ bool decodePackBits(const unsigned char* ptr, const size_t size, size_t expected
+       if (curr + b - 127 >= expected)
+         return false;
+ 
++      if (i >= size)
++        return false;
++
+       int b1 = b - 127 + 1;
+       memset(&out[curr], ptr[i], b1);
+       curr += b1;
+@@ -423,6 +429,7 @@ int fpl_EsriHuffman::EncodeHuffman (const signed char *input, size_t input_len,
+ 
+     size_t numUInts = (bitPos > 0 ? 1 : 0) + 1;    // add one more as the decode LUT can read ahead
+     *ppByte += numUInts * sizeof(unsigned int);
++    memset(*ppByte - sizeof(unsigned int), 0, sizeof(unsigned int));    // not what malloc left there
+ 
+     int ret = (int)(*ppByte - originalPtr);
+ 
+@@ -484,7 +491,8 @@ bool fpl_EsriHuffman::DecodeHuffman(const unsigned char* inBytes, const size_t i
+     return rv;
+   }
+ 
+-  assert(ppByte[0] == HUFFMAN_NORMAL);  // "normal" huffman flag.
++  if (ppByte[0] != HUFFMAN_NORMAL)  // "normal" huffman flag.
++    return false;
+ 
+   ppByte++;
+   size_t nBytesRemainingLoc = inCount - 1;
+diff --git a/src/LercLib/fpl_Lerc2Ext.cpp b/src/LercLib/fpl_Lerc2Ext.cpp
+--- a/src/LercLib/fpl_Lerc2Ext.cpp
++++ b/src/LercLib/fpl_Lerc2Ext.cpp
+@@ -737,6 +737,11 @@ bool LosslessFPCompression::DecodeHuffmanFltSlice(const unsigned char** ppByte,
+   size_t expected_size = ((size_t)iWidth * iHeight);
+ 
+   std::vector<std::pair<int, signed char*> >output_buffers;
++  struct FreeOnReturn    // frees the planes decoded so far when a later one is refused
++  {
++    std::vector<std::pair<int, signed char*> >& buffers;
++    ~FreeOnReturn() { for (auto& b : buffers) free(b.second); }
++  } freeOnReturn{ output_buffers };
+   std::vector<bool> seen_byte_indices(bytes, false);
+ 
+   unsigned char pred_code(0);
+diff --git a/src/LercLib/Lerc2.cpp b/src/LercLib/Lerc2.cpp
+--- a/src/LercLib/Lerc2.cpp
++++ b/src/LercLib/Lerc2.cpp
+@@ -1560,8 +1560,8 @@ bool Lerc2::WriteTiles(const T* data, Byte** ppByte, int& numBytes) const
+           bool rv = bDtInt ? ComputeDiffSliceInt(&dataVec[0], &prevDataVec[0], numValidPixel, bCheckForIntOverflow, hd.maxZError, diffDataVecInt, zMinDiffInt, zMaxDiffInt, tryLutDiff)
+             : ComputeDiffSliceFlt(&dataVec[0], &prevDataVec[0], numValidPixel, bCheckForFltRndErr, hd.maxZError, diffDataVecFlt, zMinDiffFlt, zMaxDiffFlt, tryLutDiff);
+ 
+-          zMinDiff = bDtInt ? zMinDiffInt : zMinDiffFlt;
+-          zMaxDiff = bDtInt ? zMaxDiffInt : zMaxDiffFlt;
++          zMinDiff = bDtInt ? (double)zMinDiffInt : (double)zMinDiffFlt;
++          zMaxDiff = bDtInt ? (double)zMaxDiffInt : (double)zMaxDiffFlt;
+ 
+           if (rv)    // can be false due to int overflow, then fall back to abs / regular encode
+           {

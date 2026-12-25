@@ -387,3 +387,60 @@ def test_lerc_v6_huffman_plane():
     if done.returncode != 0:
         pytest.xfail("the linked Lerc lacks patches/lerc/0001-fpl-huffman-double-free")
     assert done.stdout.strip() == "refused"
+
+
+def _lerc_v6_blob(plane):
+    """An 8 x 8 float32 blob of version 6 whose byte planes all hold ``plane``.
+
+    After the header come the least and greatest value, two flags, and the
+    predictor (1 byte). Then, for each of the 4 bytes of a float: the
+    byte's index, the delta order, the length (uint32), and the plane.
+    """
+    np = pytest.importorskip("numpy")
+    m = pytest.importorskip("opencodecs.codecs._lerc")
+    values = 1 + np.arange(64, dtype="f4").reshape(8, 8) / 4096
+    blob = m.encode(values, version=6)
+    ends = struct.pack("<ff", values.min(), values.max())
+    start = blob.index(ends) + len(ends) + 2
+    assert blob[start - 2:start] == b"\0\3", "not coded as float planes"
+    out = bytearray(blob[:start + 1])
+    for k in range(4):
+        out += struct.pack("<BBI", k, 0, len(plane)) + plane
+    # "Lerc2 ", version, checksum, rows, cols, depth, valid pixels, tile
+    # size, blob size. The checksum is Fletcher-32 over what follows it.
+    out[34:38] = struct.pack("<i", len(out))
+    a = b = 0xffff
+    body = bytes(out[14:]) + b"\0" * (len(out) % 2)
+    for (word,) in struct.iter_unpack(">H", body):
+        a = (a + word) % 65535
+        b = (b + a) % 65535
+    out[10:14] = struct.pack("<I", (b or 65535) << 16 | (a or 65535))
+    return bytes(out)
+
+
+def test_lerc_v6_blob_builder():
+    """The crafted blobs below are refused for their planes, nothing else."""
+    raw = b"\x02" + bytes(64)                       # stored as is
+    m = pytest.importorskip("opencodecs.codecs._lerc")
+    assert m.decode(_lerc_v6_blob(raw)).shape == (8, 8)
+
+
+@pytest.mark.parametrize("plane", [
+    b"\x03\x3f",              # PackBits: 64 literal bytes, none present
+    b"\x03\xbe",              # PackBits: one byte 64 times, not present
+    b"\x09" + bytes(64),      # no such coding; was an assert
+], ids=["literals", "repeat", "unknown"])
+def test_lerc_v6_plane_past_the_end(plane):
+    """Lerc read past the plane's end and returned what was there.
+
+    The fault is Lerc's, fixed by patches/lerc/0002. A library built without
+    that patch (conda-forge's, Homebrew's) still reads on, or stops at an
+    assert, so this is an expected failure there.
+    """
+    done = _child("from opencodecs.codecs import _lerc as m\n"
+                  "try:\n    m.decode(data)\n"
+                  "except m.LercError:\n    print('refused')\n",
+                  _lerc_v6_blob(plane))
+    if done.returncode != 0 or done.stdout.strip() != "refused":
+        pytest.xfail("the linked Lerc lacks "
+                     "patches/lerc/0002-check-planes-zero-read-ahead-uint32-depth")

@@ -215,3 +215,54 @@ def test_lerc_masked_pixels_decode_as_zero():
     # Unmasked blob with masks=True: no mask to return.
     plain = codec.decode(codec.encode(arr), masks=True)
     assert plain[1] is None
+
+
+#: These faults are Lerc's. A library built without this patch (conda-forge's,
+#: Homebrew's) still has them, so the tests below are expected failures there.
+_PATCH_2 = "patches/lerc/0002-check-planes-zero-read-ahead-uint32-depth"
+
+
+@pytest.mark.parametrize("version", [4, 5, 6])
+@pytest.mark.parametrize("offset", [1, 2**32 - 100_002])
+def test_lerc_uint32_depth(version, offset):
+    """Depth slices a little above and below the one before them. Versions 5
+    and 6 code the difference; Lerc took -1 for 4294967295 and crashed, so
+    this runs in a child process."""
+    code = textwrap.dedent(f"""
+        import numpy as np, opencodecs as oc
+        codec = oc.get_codec("lerc")
+        rng = np.random.default_rng(0)
+        a = rng.integers(0, 100_000, (24, 20, 1)) + rng.integers(-1, 2, (24, 20, 3))
+        a = (a + {offset}).astype(np.uint32)
+        try:
+            same = np.array_equal(codec.decode(codec.encode(a, version={version})), a)
+        except Exception as e:
+            same = repr(e)
+        print(same)
+    """)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                          text=True, timeout=120)
+    if version == 4:
+        assert done.returncode == 0 and done.stdout.strip() == "True", done
+    elif done.returncode != 0 or done.stdout.strip() != "True":
+        pytest.xfail(f"the linked Lerc lacks {_PATCH_2}")
+
+
+def test_lerc_v6_float_blob_holds_no_unwritten_memory():
+    """Lerc counted a word after each coded byte plane that it never wrote,
+    so the blob held what malloc returned, and its checksum changed."""
+    images = []
+    for rows, columns in ((37, 41), (120, 90), (64, 200)):
+        y, x = np.mgrid[0:rows, 0:columns]
+        noise = np.random.default_rng(rows).integers(0, 9, x.shape)
+        image = (x * 3 + y * 2 + noise) % 120 / 8 + noise / 1024
+        images += [image.astype(dtype) for dtype in ("f4", "f8")]
+    # Each call finds memory that the calls for the other images freed.
+    blobs = [set() for _ in images]
+    for order in (1, -1, 1, -1):
+        for image, found in list(zip(images, blobs))[::order]:
+            found.add(codec.encode(image, version=6))
+    if any(len(found) > 1 for found in blobs):
+        pytest.xfail(f"the linked Lerc lacks {_PATCH_2}")
+    for image, found in zip(images, blobs):
+        np.testing.assert_array_equal(codec.decode(found.pop()), image)

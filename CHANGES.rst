@@ -71,8 +71,9 @@ Security: damaged and crafted files
 - A Blosc2 chunk of about 40 bytes could crash the process, also in a Zarr
   array. Chunks of bytes that were never written read as zeros instead of
   stray memory.
-- A crafted LERC file of version 6 could free memory twice. The LERC in the
-  wheels is patched. A build from source against another copy of LERC is not.
+- A crafted LERC file of version 6 could free memory twice, or put bytes from
+  past its end into the pixels. The LERC in the wheels is patched. A build
+  from source against another copy of LERC is not.
 - A small TIFF, LZ4, HTJ2K, JPEG XR, or SPERR file can no longer claim an
   image that its data, or the machine's memory, cannot hold. Counting the
   frames of a WebP file no longer allocates the canvas.
@@ -122,6 +123,12 @@ is not.
 
 Other fixes:
 
+- ``lerc`` encode of a floating-point array at ``version`` 6 without loss put
+  four bytes of unwritten memory into the blob for each byte plane it coded.
+  The pixels were right, but what the process had in that memory went into
+  the file. The default, version 4, is not affected.
+- ``lerc`` encode of a uint32 array with a depth axis at ``version`` 5 or 6
+  crashed or failed when neighboring slices were similar.
 - ``sperr`` in the Linux and Windows wheels stopped the process with an
   illegal instruction on x86 processors without AVX2. ``pcodec`` still needs
   AVX2.

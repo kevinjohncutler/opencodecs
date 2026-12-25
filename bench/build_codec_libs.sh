@@ -1100,8 +1100,9 @@ CONFIG
 # ---- lerc (Esri Limited Error Raster Compression) ----------------------
 build_lerc() {
     local v="$(get_version lerc)"
-    # "-static": a cache that holds the shared build of this version is stale.
-    is_built lerc "$v-static" && { echo "  lerc $v already built"; return; }
+    # "-static": a cache that holds the shared build of this version is stale;
+    # "-p2": so is one built before patches/lerc/0002.
+    is_built lerc "$v-static-p2" && { echo "  lerc $v already built"; return; }
     echo "==> lerc $v"
     local src
     src=$(fetch_tar lerc "$v" "https://github.com/Esri/lerc/archive/refs/tags/v$v.tar.gz")
@@ -1148,7 +1149,7 @@ build_lerc() {
         "$src" \
       && "${BUILD_TOOL[@]}" && "${INSTALL_TOOL[@]}" )
     rm -f "$lerc_prefix"/lib*/libLerc*.dylib "$lerc_prefix"/lib*/libLerc.so*
-    mark_built lerc "$v-static" "$lerc_prefix"
+    mark_built lerc "$v-static-p2" "$lerc_prefix"
 }
 
 # ---- zfp (lossy float compression) -------------------------------------
