@@ -155,6 +155,19 @@ What may break:
   the ``https`` URL. DICOMweb, N5, and whole-file downloads no longer go
   through an opener set with ``urllib.request.install_opener``.
 
+Packaging:
+
+- Python 3.10, past its end of life since October 2026, is no longer
+  supported; 0.8.0 is the last release with 3.10 wheels.
+- Linux wheels are 21 MB instead of 51 MB. Extensions are built without
+  debug info (``-g0``): Python's sysconfig adds ``-g``, and on Linux the
+  DWARF stayed in each module, 106 of the 165 MB of binaries in a
+  manylinux wheel. auditwheel's ``--strip`` then removes the symbol
+  tables from the extensions and the bundled libraries. The 0.8.0 wheels
+  for Python 3.13 on Linux and Windows, 3.14, and 3.15 were built this
+  way. Set ``OPENCODECS_DEBUG_SYMBOLS=1`` to keep debug info in a local
+  build.
+
 0.8.0 (2026-12-19)
 ------------------
 

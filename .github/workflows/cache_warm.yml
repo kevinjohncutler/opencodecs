@@ -7,7 +7,7 @@ name: Warm codec-libs cache
 # wheel build — every release starts cold, paying ~10 min of source-build
 # overhead in CIBW_BEFORE_ALL_LINUX.
 #
-# This workflow runs cibuildwheel on main pushes with CIBW_BUILD=cp310-*
+# This workflow runs cibuildwheel on main pushes with CIBW_BUILD=cp311-*
 # (single Python — minimal extra cost beyond the BEFORE_ALL step). The
 # resulting cache lands on refs/heads/main, where tag-push wheel builds
 # can fall back to it via the standard cache-scope rules. Net trade:
@@ -68,13 +68,13 @@ jobs:
       # we don't pay the 4×-Python wheel-compile cost. CIBW_TEST_SKIP="*"
       # avoids any pytest run on the one wheel we build (we throw it
       # away).
-      - name: Build wheels (cache-warming, cp310 only)
+      - name: Build wheels (cache-warming, cp311 only)
         uses: pypa/cibuildwheel@v4.4.0
         with:
           output-dir: ./wheelhouse
         env:
           CIBW_ARCHS_LINUX: ${{ matrix.archs_linux }}
-          CIBW_BUILD: 'cp310-*'
+          CIBW_BUILD: 'cp311-*'
           CIBW_TEST_SKIP: '*'
           CIBW_CONTAINER_ENGINE: 'docker; create_args: -v ${{ github.workspace }}/.cibw-cache/usr-local:/cibw-jxl-prefix'
           CIBW_ENVIRONMENT_LINUX: >-

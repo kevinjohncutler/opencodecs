@@ -698,9 +698,9 @@ prefix = jxl.thumbnail_bytes("scan.jxl")
 pip install opencodecs
 ```
 
-Wheels are published for CPython 3.10 to 3.13 on macOS 15+ (arm64),
+Wheels are published for CPython 3.11 to 3.15 on macOS 15+ (arm64),
 Linux (x86_64 + aarch64, manylinux_2_28), and Windows (amd64). Every
-platform ships the same 39 compiled extensions, bundling libjxl,
+platform ships the same 43 compiled extensions, bundling libjxl,
 libavif, libheif, libwebp, libdeflate, c-blosc2, CharLS and friends,
 so no system dependencies are needed. Intel Macs and macOS releases
 older than 15 install from the sdist instead.
@@ -731,7 +731,7 @@ build).
   release build if one goes missing.
 - About 7,700 tests locally, including a 40-dataset conformance corpus;
   CI runs the corpus-independent suite on macOS, Linux, and Windows for
-  Python 3.10 and 3.13.
+  Python 3.11 and 3.13.
 - Native readers and writers for the common scientific containers
   (TIFF, BigTIFF, OME-TIFF, CZI, NDTiff, HDF5, JXL, FITS, OME-Zarr v2 +
   v3 sharded), and pyramid readers for TIFF/COG/SVS, OME-Zarr, CZI,

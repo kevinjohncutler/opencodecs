@@ -42,7 +42,7 @@ jobs:
       # populating refs/heads/main). Wall-clock drops Linux 32m → ~10m,
       # Windows 18m → ~9m, macOS 11m → ~5m.
       matrix:
-        python: ["cp310", "cp311", "cp312", "cp313", "cp314", "cp315"]
+        python: ["cp311", "cp312", "cp313", "cp314", "cp315"]
         cell:
           - {os: ubuntu-latest, archs_linux: "x86_64"}
           - {os: ubuntu-24.04-arm, archs_linux: "aarch64"}
