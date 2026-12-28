@@ -869,8 +869,14 @@ def encode(data, *, level: int | None = None,
         err = heif_context_get_encoder_for_format(
             ctx, heif_compression_HEVC, &enc)
         if err.code != 0:
+            # What a libheif built without an HEVC encoder answers; its
+            # own text is only "Unsupported file-type".
             raise HeifError(
-                f'get_encoder_for_format(HEVC): {_text(err)}')
+                'HEIF encode: this build of libheif has no HEVC encoder '
+                f'({_text(err)}); decoding is unaffected. '
+                "backend='imageio' (macOS) and backend='nvvideocodec' "
+                '(NVIDIA) encode in hardware, and AVIF is the nearest '
+                'format with a software encoder here')
 
         if numthreads is not None and int(numthreads) > 0:
             # x265 / kvazaar plugins accept a `threads` int parameter.
@@ -886,7 +892,14 @@ def encode(data, *, level: int | None = None,
             # channel byte-exact, and lossy keeps chroma at full
             # resolution, where 4:2:0 smears sharp color edges.
             # Monochrome has no chroma to subsample.
-            heif_encoder_set_parameter_string(enc, b'chroma', b'444')
+            err = heif_encoder_set_parameter_string(enc, b'chroma', b'444')
+            if err.code != 0 and lossless:
+                # libheif's kvazaar plugin has no chroma parameter and
+                # codes 4:2:0, so its "lossless" would lose chroma.
+                raise HeifError(
+                    "HEIF encode: this build's HEVC encoder codes color "
+                    'as 4:2:0 only, which cannot be lossless; pass '
+                    'level=0 to 100 for lossy output')
         if lossless:
             heif_encoder_set_lossless(enc, 1)
         else:

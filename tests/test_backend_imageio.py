@@ -18,6 +18,7 @@ import pytest
 import opencodecs as oc
 from opencodecs.backends import available
 from opencodecs.core.codec import has_codec
+from _heif_encoder import require_heif_encoder
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "darwin" or not available("imageio"),
@@ -47,6 +48,7 @@ def _psnr(a, b):
 
 
 def test_lossless_file_decodes_exactly(heif):
+    require_heif_encoder()
     from opencodecs.backends._imageio import route
     x = _rgb(128, 192)
     blob = heif.encode(x)
@@ -58,6 +60,7 @@ def test_lossless_file_decodes_exactly(heif):
 
 @pytest.mark.parametrize("level", [50, 90])
 def test_lossy_444_within_one_level_of_libheif(heif, level):
+    require_heif_encoder()
     from opencodecs.backends._imageio import route
     blob = heif.encode(_rgb(256, 320), level=level)
     assert route(blob)[0] == "imageio"
@@ -68,6 +71,7 @@ def test_lossy_444_within_one_level_of_libheif(heif, level):
 
 
 def test_out_is_filled_in_place(heif):
+    require_heif_encoder()
     x = _rgb(64, 96)
     blob = heif.encode(x)
     out = np.empty_like(x)
@@ -84,6 +88,7 @@ def test_out_is_filled_in_place(heif):
     lambda: _rgb(63, 95),                                             # cropped
 ], ids=["gray", "alpha", "10bit", "clap"])
 def test_files_imageio_should_not_take_go_to_libheif(heif, make):
+    require_heif_encoder()
     from opencodecs.backends._imageio import route
     blob = heif.encode(make(), level=90)
     assert route(blob)[0] == "native"

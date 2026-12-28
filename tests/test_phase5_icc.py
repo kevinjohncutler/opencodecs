@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import opencodecs as oc
+from _heif_encoder import require_heif_encoder
 
 
 _TEST_ICC = b"FAKE-ICC-PROFILE-FOR-PHASE-5-TESTS-" * 100  # 3500 bytes
@@ -27,6 +28,7 @@ def _rgb_uint8():
 @pytest.mark.parametrize("codec_name", ["png", "jpeg", "heif", "avif"])
 def test_image_codec_iccprofile_roundtrip(codec_name):
     """Every supported image codec embeds and recovers ICC byte-identically."""
+    require_heif_encoder(codec_name)
     if not oc.has_codec(codec_name):
         pytest.skip(f"{codec_name} codec not built")
     codec = oc.get_codec(codec_name)
@@ -56,6 +58,7 @@ def test_image_codec_iccprofile_roundtrip(codec_name):
 @pytest.mark.parametrize("codec_name", ["png", "jpeg", "heif", "avif"])
 def test_image_codec_decode_still_works_with_icc(codec_name):
     """Embedding an ICC profile mustn't perturb the decoded pixels."""
+    require_heif_encoder(codec_name)
     if not oc.has_codec(codec_name):
         pytest.skip(f"{codec_name} codec not built")
     codec = oc.get_codec(codec_name)

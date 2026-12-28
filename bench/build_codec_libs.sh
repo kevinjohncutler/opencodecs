@@ -901,17 +901,30 @@ build_libultrahdr() {
 # ---- libheif (HEIC/HEIF; depends on x265 for encode, libde265 for decode) -
 build_libheif() {
     local v="$(get_version libheif)"
-    is_built libheif "$v" && { echo "  libheif $v already built"; return; }
-    echo "==> libheif $v"
+    # As for libavif, the marker records the encoder, so a libheif built
+    # with x265 does not count as built once ENABLE_X265 is 0. The bare
+    # version is what older builds wrote, and they could link x265 without
+    # asking for it, so neither setting accepts it.
+    local tag="$v-nox265"
+    [ "$ENABLE_X265" = "1" ] && tag="$v+x265"
+    is_built libheif "$tag" && { echo "  libheif $tag already built"; return; }
+    echo "==> libheif $tag"
     local src
     src=$(fetch_tar libheif "$v" "https://github.com/strukturag/libheif/releases/download/v$v/libheif-$v.tar.gz")
-    local args=(-DBUILD_TESTING=OFF -DBUILD_GDK_PIXBUF_LOADER=OFF
-                -DWITH_EXAMPLES=OFF)
-    [ "$ENABLE_X265" = "1" ] && args+=(-DWITH_X265=ON)
-    # libheif's CMake auto-detects libde265 via pkg-config when present
-    # at $PKG_CONFIG_PATH (we exported that earlier in this script).
+    # x265 and x264 (both GPL-2.0-or-later) are ON by default in libheif's
+    # CMake, which links any copy it finds, Homebrew's included: leaving
+    # -DWITH_X265 out is not enough to keep it out. The codecs we do want,
+    # libde265 and libaom, are found through pkg-config.
+    local args=(-DBUILD_TESTING=OFF -DWITH_GDK_PIXBUF=OFF
+                -DWITH_EXAMPLES=OFF
+                -DWITH_X264=OFF -DWITH_OpenH264_DECODER=OFF)
+    if [ "$ENABLE_X265" = "1" ]; then
+        args+=(-DWITH_X265=ON)
+    else
+        args+=(-DWITH_X265=OFF)
+    fi
     cmake_build "$src" "${args[@]}"
-    mark_built libheif "$v"
+    mark_built libheif "$tag"
 }
 
 # ---- libaec (CCSDS adaptive entropy coding) ----------------------------

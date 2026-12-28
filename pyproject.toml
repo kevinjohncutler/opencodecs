@@ -15,7 +15,7 @@ license = "BSD-3-Clause"
 # Ship the project license and the third-party inventory in both the
 # sdist and the wheel. THIRD-PARTY.md matters for the wheel in
 # particular: the bundled codec libraries carry their own terms.
-license-files = ["LICENSE", "THIRD-PARTY.md", "3rdparty/*/LICENSE", "3rdparty/*/License.txt"]
+license-files = ["LICENSE", "THIRD-PARTY.md", "3rdparty/*/LICENSE", "3rdparty/*/License.txt", "licenses/*.txt"]
 authors = [{ name = "Kevin Cutler" }]
 dependencies = ["numpy>=1.25", "platformdirs>=4"]
 
@@ -239,8 +239,9 @@ before-all = [
     # needed. Source-build via build_codec_libs.sh produces both libs.
     # zstd, lz4, c-blosc2, libaec, zfp and OpenJPH are source-built, not
     # brewed: see the macOS step in build_wheels.yml for the measurements.
-    "brew install jpeg-xl libavif libheif webp libpng jpeg-turbo openjpeg brotli libdeflate rust cmake ninja libultrahdr giflib snappy charls isa-l",
-    "bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib",
+    # libheif too, because Homebrew's links x265 (GPL).
+    "brew install jpeg-xl libavif libde265 webp libpng jpeg-turbo openjpeg brotli libdeflate rust cmake ninja libultrahdr giflib snappy charls isa-l",
+    "ENABLE_X265=0 bash bench/build_codec_libs.sh --only=zstd,xz,lz4,c-blosc2,libaec,lerc,zfp,openjph,SZ3,pcodec,SPERR,brunsli,mozjpeg,jxrlib,libheif",
 ]
 # macos-latest is now macOS 15 (Sequoia) on arm64. Homebrew formulas are
 # compiled for 15.x, so any wheel target lower than 15 fails the delocate
