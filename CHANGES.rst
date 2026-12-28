@@ -10,6 +10,32 @@ Versions follow the same ``YYYY.M.D`` cadence as upstream when we
 publish; the entries below cluster work by date rather than by
 release because most of it has shipped continuously to ``main``.
 
+0.8.2 (2026-12-27)
+------------------
+
+The macOS and Windows wheels no longer contain x265, which is
+GPL-2.0-or-later. It was in them from 0.2.0 to 0.8.1, by way of Homebrew's and
+conda-forge's libheif, and the ``THIRD-PARTY.md`` in 0.8.1 wrongly said that no
+published wheel had it. The security fixes are those of 0.8.1.
+
+What may break:
+
+- The macOS and Windows wheels no longer encode HEIF in software, as the
+  Linux wheels never did. ``encode`` raises ``HeifError`` and says so.
+  ``backend="imageio"`` (macOS) and ``backend="nvvideocodec"`` (NVIDIA)
+  still encode, lossy only, and so does a source build against a libheif
+  with x265, lossless included. Decoding is unchanged.
+- Lossless HEIF encoding of color raises when libheif's encoder can only code
+  4:2:0, as its kvazaar plugin does. It used to write a file that had lost
+  color resolution.
+
+Packaging:
+
+- ``THIRD-PARTY.md`` lists every library in the wheels, by platform and
+  version, and which x265 version each earlier wheel had. The release build
+  fails when a wheel contains a library that is not on the list.
+- The wheels carry the license texts of libheif and libde265.
+
 0.8.1 (2026-12-23)
 ------------------
 
@@ -135,13 +161,6 @@ Other fixes:
 
 What may break:
 
-- The macOS and Windows wheels no longer encode HEIF in software, as the
-  Linux wheels never did. The encoder was x265, which is GPL-2.0-or-later and
-  was in those wheels, 0.8.0 included, by way of Homebrew's and
-  conda-forge's libheif. ``encode`` raises ``HeifError`` and says so;
-  ``backend="imageio"`` (macOS) and ``backend="nvvideocodec"`` (NVIDIA)
-  still encode, and so does a source build against a libheif with x265.
-  Decoding is unchanged.
 - Zarr arrays that use numcodecs plugins need ``allow_codecs=``.
 - NRRD headers whose data file is an absolute path, or leads through a parent
   folder, need ``allow_external=True``. So do HDF5, EMD, and Imaris files with

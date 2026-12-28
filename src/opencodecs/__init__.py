@@ -355,4 +355,4 @@ __all__ = [
     "czi_recompress", "subblock_dims",
 ]
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"

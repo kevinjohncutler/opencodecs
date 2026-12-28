@@ -331,7 +331,7 @@ jobs:
           done
 
       # Fails when the repair step bundled a library that THIRD-PARTY.md
-      # does not list for this platform (0.8.0 shipped x265 that way).
+      # does not list for this platform (0.8.0 and 0.8.1 shipped x265 that way).
       - name: Verify bundled libraries against THIRD-PARTY.md
         shell: bash
         run: |

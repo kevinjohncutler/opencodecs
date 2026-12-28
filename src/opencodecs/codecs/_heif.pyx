@@ -875,8 +875,8 @@ def encode(data, *, level: int | None = None,
                 'HEIF encode: this build of libheif has no HEVC encoder '
                 f'({_text(err)}); decoding is unaffected. '
                 "backend='imageio' (macOS) and backend='nvvideocodec' "
-                '(NVIDIA) encode in hardware, and AVIF is the nearest '
-                'format with a software encoder here')
+                '(NVIDIA) encode in hardware, lossy only, and AVIF is the '
+                'nearest format with a software encoder')
 
         if numthreads is not None and int(numthreads) > 0:
             # x265 / kvazaar plugins accept a `threads` int parameter.

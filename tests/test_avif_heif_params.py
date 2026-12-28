@@ -357,6 +357,13 @@ needs_heif_encoder = pytest.mark.skipif(
     not _heif_can_encode(), reason="libheif has no HEVC encoder here")
 
 
+@pytest.mark.skipif(_heif_can_encode(), reason="libheif has an HEVC encoder")
+def test_heif_encode_without_an_encoder_names_the_cause():
+    """The wheels only decode HEIF, and the error says why."""
+    with pytest.raises(_heif.HeifError, match="no HEVC encoder.*backend="):
+        heif.encode(np.zeros((16, 16, 3), np.uint8))
+
+
 @pytest.mark.skipif(_heif_can_encode(), reason="libheif encodes HEVC here")
 def test_heif_encode_without_an_hevc_encoder_says_so():
     """A libheif without an HEVC encoder (the Linux wheels) names the cause."""

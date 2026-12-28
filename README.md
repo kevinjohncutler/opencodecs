@@ -157,7 +157,7 @@ Quick guidance:
 | `htj2k` | ✓ | ✓ | 1 to 16384 components, 8/16/32-bit unsigned or signed, float32, lossless + lossy | OpenJPH 0.31.0 (source-built) | `.j2c` |
 | `jpegls` | ✓ | ✓ | gray / RGB / RGBA, 2-16 bit, lossless + near-lossless | system CharLS | `.jls` |
 | `avif` | ✓ | ✓ | gray / gray+alpha (4:0:0) / RGB / RGBA, 8/10/12-bit, lossless + lossy (color YUV 4:4:4, identity matrix when lossless); **image sequences** (decode to a frame stack, like `gif`) | libavif | `.avif` |
-| `heif` | ✓ | ✓ | gray / gray+alpha (monochrome) / RGB / RGBA, 8/10/12-bit, lossless + lossy (HEVC, color 4:4:4); **every top-level image**, not just the primary. The wheels only decode: their libheif has no HEVC encoder, as x265 is GPL. `backend="imageio"` (macOS) and `backend="nvvideocodec"` (NVIDIA) still encode | libheif | `.heif`, `.heic` |
+| `heif` | ✓ | ✓ | gray / gray+alpha (monochrome) / RGB / RGBA, 8/10/12-bit, lossless + lossy (HEVC, color 4:4:4); **every top-level image**, not just the primary. The wheels only decode: their libheif has no HEVC encoder, as x265 is GPL. `backend="imageio"` (macOS) and `backend="nvvideocodec"` (NVIDIA) still encode, lossy only | libheif | `.heif`, `.heic` |
 | `jxl` | ✓ | ✓ | gray / RGB / RGBA, P3, HDR, multi-frame | libjxl 0.13.0 (source-built) | `.jxl` |
 | `bcdec` | — | ✓ | BC1-7 / DXT / BPTC GPU textures; band decode + threaded | vendored bcdec.h | `.dds` |
 | `rgbe` | ✓ | ✓ | float32 RGB HDR (Radiance) | vendored rgbe.c | `.hdr` |
@@ -726,7 +726,7 @@ build).
 
 ## Status
 
-- **v0.8.1** on PyPI (December 2026). Every wheel carries the same 43
+- **v0.8.2** on PyPI (December 2026). Every wheel carries the same 43
   compiled extensions, and `ci/check_wheel_contents.py` fails the
   release build if one goes missing.
 - About 7,700 tests locally, including a 40-dataset conformance corpus;

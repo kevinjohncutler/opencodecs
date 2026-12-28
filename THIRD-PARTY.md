@@ -147,8 +147,11 @@ the version its package manager shipped on the build date).
 with it, and fails on a bundled library that has no row here for that
 platform.
 
-One thing has changed since: x265, which the macOS and Windows wheels
-up to 0.8.0 contain, is no longer built in.
+Two things have changed since. From 0.8.1, LERC is built from source on
+every platform, with the patches in `patches/lerc`, and LERC and SPERR
+are compiled into our extensions on Linux and macOS. From 0.8.2, x265,
+which the macOS and Windows wheels up to 0.8.1 contain, is no longer
+built in.
 
 Versions are followed by where the wheel build takes the library from:
 
@@ -188,10 +191,10 @@ hash, and suffix. A dash means the platform's wheels do not contain it.
 | libde265 | LGPL-3.0-or-later | 1.1.3 S | 1.1.3 B | 1.1.3 C | de265 |
 | libultrahdr | MIT and Apache-2.0 | 2.0.2 S | 2.0.2 B | 2.0.2 C | uhdr |
 | libaec | BSD-2-Clause | 1.1.8 S | 1.1.8 S | 1.1.8 C | aec |
-| LERC | Apache-2.0 | 4.3.1 S | 4.3.1 B | 4.3.0 C | lerc |
+| LERC | Apache-2.0 | - | - | 4.3.1 S | lerc |
 | zfp | BSD-3-Clause | 1.0.1 S | 1.0.1 S | 1.0.1 S | zfp |
 | SZ3 | BSD-3-Clause | 3.4.0 S | 3.4.0 S | 3.4.0 S | sz3c |
-| SPERR | Apache-2.0 | 0.8.5 S | 0.8.5 S | 0.8.5 S | sperr |
+| SPERR | Apache-2.0 | - | - | 0.8.5 S | sperr |
 | pcodec | Apache-2.0 | 1.1.0 S | 1.1.0 S | 1.1.0 S | cpcodec |
 | brunsli | MIT | master S | master S | master S | brunslidec-c, brunslienc-c |
 | CharLS | BSD-3-Clause | 2.4.5 S | 2.4.5 B | 2.4.5 C | charls, charls-2-x64 |
@@ -207,6 +210,8 @@ extensions, so they do not show as files:
 | Component | Inside | License |
 |---|---|---|
 | jxrlib (libCZI's copy at 75f94a1; conda-forge's 1.1 on Windows) | our `_jpegxr` extension | BSD-2-Clause |
+| LERC 4.3.1 | our `_lerc` extension, in the Linux and macOS wheels | Apache-2.0 |
+| SPERR 0.8.5 | our `_sperr` extension, in the Linux and macOS wheels | Apache-2.0 |
 | zlib-ng 2.3.3, zstd, lz4, and ZFP | c-blosc2 | Zlib, BSD-3-Clause, BSD-2-Clause, and BSD-3-Clause |
 | zlib and libspng | libjpeg-turbo's TurboJPEG library | Zlib, BSD-2-Clause, and libpng-2.0 |
 | brotli | brunsli | MIT |
@@ -223,8 +228,8 @@ ones under `licenses/` (libheif and libde265), but not the license files
 of the other libraries in this section; those are in each library's own
 source release.
 
-**No wheel after 0.8.0 contains x265.** x265 is GPL-2.0-or-later. The
-macOS and Windows wheels up to 0.8.0 bundle it, because Homebrew's
+**No wheel after 0.8.1 contains x265.** x265 is GPL-2.0-or-later. The
+macOS and Windows wheels up to 0.8.1 bundle it, because Homebrew's
 libheif and conda-forge's default one link it. The macOS wheels now
 build libheif from source without it, and the Windows ones take
 conda-forge's build without it. All wheels decode HEIF, through
@@ -241,11 +246,11 @@ against a modified version. Source for the versions above:
 
 * libheif: <https://github.com/strukturag/libheif/releases/tag/v1.23.7>
 * libde265: <https://github.com/strukturag/libde265/releases/tag/v1.1.3>
-* x265, only in the macOS and Windows wheels of 0.2.0 to 0.8.0, as the
+* x265, only in the macOS and Windows wheels of 0.2.0 to 0.8.1, as the
   library itself reports its version:
   * macOS 0.2.0 to 0.7.2, 4.3:
     <https://github.com/Multicorewareinc/x265/releases/tag/4.3>
-  * macOS 0.8.0, 4.4:
+  * macOS 0.8.0 and 0.8.1, 4.4:
     <https://github.com/Multicorewareinc/x265/releases/tag/4.4>
-  * Windows 0.2.0 to 0.8.0, 3.5:
+  * Windows 0.2.0 to 0.8.1, 3.5:
     <https://bitbucket.org/multicoreware/x265_git/src/3.5/>
